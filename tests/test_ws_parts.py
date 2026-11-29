@@ -92,3 +92,34 @@ def test_ws_non_parts_reports_applied_rate(monkeypatch):
         assert meta_gtts["rate"] == "+0%"
         assert ws.receive_bytes() == b"g"
         assert ws.receive_json()["type"] == "PREFETCH_DONE"
+
+
+def test_ws_deduplicates_duplicate_prefetch_in_queue(monkeypatch):
+    calls = []
+
+    async def fake_piece(text, *args):
+        calls.append(text)
+        await asyncio.sleep(0.05)
+        yield {"type": "audio", "data": b"ok"}
+
+    monkeypatch.setattr(tts_service, "_synthesize_piece", fake_piece)
+    monkeypatch.setattr(tts_service, "split_for_tts", lambda text: [text])
+    monkeypatch.setattr(ws_tts, "_verify_bearer_token", lambda header: {"uid": "u4"})
+
+    with TestClient(create_app()).websocket_connect("/ws") as ws:
+        ws.send_json({"type": "AUTH", "token": "t"})
+        assert ws.receive_json()["type"] == "AUTH_OK"
+
+        payload = {"type": "PREFETCH", "index": 4, "chapterIndex": 275, "text": "hello",
+                   "voice": "v", "rate": "+0%", "sessionId": 1, "numWorkers": 1, "parts": True}
+        ws.send_json(payload)
+        ws.send_json(payload)
+        ws.send_json(payload)
+
+        meta = ws.receive_json()
+        assert meta["type"] == "METADATA"
+        assert ws.receive_bytes() == b"ok"
+        done = ws.receive_json()
+        assert done["type"] == "PREFETCH_DONE"
+
+    assert calls == ["hello"]

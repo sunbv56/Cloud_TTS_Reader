@@ -17,6 +17,9 @@ let accountMenu = null;
 // network, MSE and server bursts on phones.
 const FOREGROUND_PREFETCH_CHUNKS = 12;
 const BACKGROUND_PREFETCH_CHUNKS = 16;
+// Keep in-flight WebSocket prefetch jobs well below server MAX_WS_QUEUE (100)
+// so retries and urgent seek sentences never get rejected as queue-full.
+const MAX_IN_FLIGHT_PREFETCH = 32;
 // Keep the MSE forward buffer bounded. Browser SourceBuffer quotas are
 // implementation-dependent, so a time budget is safer than a chunk count.
 const MAX_BUFFER_AHEAD_SECONDS = 180;
@@ -104,6 +107,9 @@ let STATE = {
     partialAudio: new Map(),
     isFirstChunkOfSession: false,
     prefetchTimeout: null,
+    isPrefetching: false,
+    prefetchPendingArgs: null,
+    queueFullUntil: 0,
     appendRetryTimeout: null,
     prefetchBatchStatus: {
         completed: 0,
@@ -136,6 +142,7 @@ let STATE = {
     downloadChunkMeta: new Map(), // key -> { chapterIndex, index, text, voice, rate, pitch, volume } for retry
     downloadRetryCount: new Map(), // key -> retry attempt count
     streamingRetryCount: new Map(), // key -> retry attempt count for streaming
+    streamingRetryTimers: new Map(), // key -> pending retry setTimeout id
     _stallRecoveryCount: 0, // tracking recovery attempts
     // Segmentation & Pagination
     isSegmented: false,
@@ -2744,6 +2751,7 @@ async function resetAudioEngine() {
     }
     STATE.chunkTimings = [];
     STATE.fetchingSet.clear();
+    clearStreamingRetries();
     STATE.metadataQueue = [];
     STATE.downloadBuffer.clear();
 
@@ -3361,7 +3369,14 @@ async function initWebSocket() {
                 if (data.sessionId && data.sessionId !== STATE.sessionId) return;
                 const failKey = `${data.chapterIndex}_${data.index}`;
                 STATE.fetchingSet.delete(failKey);
-                if (data.type === "PREFETCH_DONE") STATE.streamingRetryCount.delete(failKey);
+                if (data.type === "PREFETCH_DONE") {
+                    const pendingTimer = STATE.streamingRetryTimers.get(failKey);
+                    if (pendingTimer) {
+                        clearTimeout(pendingTimer);
+                        STATE.streamingRetryTimers.delete(failKey);
+                    }
+                    STATE.streamingRetryCount.delete(failKey);
+                }
                 if (data.type === "PREFETCH_DONE" && data.parts !== undefined) {
                     STATE.completedParts.set(failKey, data.parts);
                     const parts = STATE.partialAudio.get(failKey);
@@ -3381,26 +3396,49 @@ async function initWebSocket() {
 
                     // --- [TASK 2] Streaming Mode Retry Logic ---
                     if (!STATE.isDownloading && STATE.currentBook) {
+                        if (STATE.streamingRetryTimers.has(failKey)) {
+                            return; // Retry already scheduled for this chunk
+                        }
+                        const isQueueFull = (data.error || '').toLowerCase().includes('queue is full');
+                        if (isQueueFull) {
+                            STATE.queueFullUntil = Date.now() + 1500;
+                        }
+
                         // Edge outages come in bursts of ~10-30s where every attempt
                         // fails. Giving up after a few quick retries left a permanent
                         // hole that ended in a stall reset, so keep retrying with a
                         // capped backoff long enough to ride out such a burst.
                         const MAX_RETRIES = 20;
-                        const retries = (STATE.streamingRetryCount.get(failKey) || 0) + 1;
-                        STATE.streamingRetryCount.set(failKey, retries);
+                        const retries = isQueueFull
+                            ? (STATE.streamingRetryCount.get(failKey) || 0)
+                            : (STATE.streamingRetryCount.get(failKey) || 0) + 1;
+                        if (!isQueueFull) {
+                            STATE.streamingRetryCount.set(failKey, retries);
+                        }
 
-                        if (retries <= MAX_RETRIES) {
-                            const delay = Math.min(400 * 2 ** (retries - 1), 5000);
+                        if (isQueueFull || retries <= MAX_RETRIES) {
+                            const delay = isQueueFull
+                                ? 1000 + Math.min(STATE.streamingRetryTimers.size * 100, 1000)
+                                : Math.min(400 * 2 ** (retries - 1), 5000);
                             const retrySession = STATE.sessionId;
-                            console.warn(`[Streaming] Retrying chunk ${failKey} (attempt ${retries}/${MAX_RETRIES}) in ${delay}ms...`);
-                            document.getElementById('status-indicator').innerText = tr('status-retry-chunk', 'Retrying sentence… ({n})', { n: retries });
+                            if (isQueueFull) {
+                                console.warn(`[Streaming] Backend queue full for chunk ${failKey}; retrying in ${delay}ms...`);
+                            } else {
+                                console.warn(`[Streaming] Retrying chunk ${failKey} (attempt ${retries}/${MAX_RETRIES}) in ${delay}ms...`);
+                                document.getElementById('status-indicator').innerText = tr('status-retry-chunk', 'Retrying sentence… ({n})', { n: retries });
+                            }
 
-                            setTimeout(() => {
+                            const timerId = setTimeout(() => {
+                                STATE.streamingRetryTimers.delete(failKey);
                                 if (retrySession !== STATE.sessionId) {
                                     STATE.streamingRetryCount.delete(failKey);
                                     return;
                                 }
                                 if (STATE.isDownloading || !STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) return;
+                                if (isChunkAlreadyHandled(data.chapterIndex, data.index)) {
+                                    STATE.streamingRetryCount.delete(failKey);
+                                    return;
+                                }
                                 const chapter = STATE.currentBook.chapters[data.chapterIndex];
                                 if (!chapter || !chapter.sentences) {
                                     STATE.streamingRetryCount.delete(failKey);
@@ -3427,6 +3465,7 @@ async function initWebSocket() {
                                     sessionId: STATE.sessionId
                                 }));
                             }, delay);
+                            STATE.streamingRetryTimers.set(failKey, timerId);
                             return; // Wait for the retry
                         }
                         STATE.streamingRetryCount.delete(failKey);
@@ -3588,6 +3627,7 @@ async function initWebSocket() {
         // --- CRITICAL FIX FOR 30M DISCONNECT ---
         // Release any pending chunk locks so they can be re-fetched after reconnect
         STATE.fetchingSet.clear();
+        clearStreamingRetries();
         STATE.metadataQueue = [];
         STATE.sessionId++; // Invalidate pending responses from old connection
         STATE.isTransitioning = false; // FIX #6: Clear transitioning flag to unblock stall detector
@@ -7025,129 +7065,171 @@ function updatePrefetchUI() {
     }
 }
 
+function clearStreamingRetries() {
+    STATE.streamingRetryTimers.forEach(timerId => clearTimeout(timerId));
+    STATE.streamingRetryTimers.clear();
+    STATE.streamingRetryCount.clear();
+    STATE.queueFullUntil = 0;
+}
+
+function isChunkAlreadyHandled(chapterIndex, index) {
+    const key = `${chapterIndex}_${index}`;
+    if (STATE.fetchingSet.has(key)) return true;
+    if (STATE.appendQueue.some(c => c.chapterIndex === chapterIndex && c.index === index)) return true;
+    if (STATE.chunkTimings.some(t => t.chapterIndex === chapterIndex && t.index === index)) return true;
+    return false;
+}
+
 async function prefetchNext(startChapter, startSentence, count = null, immediate = false) {
     if (STATE.prefetchTimeout) clearTimeout(STATE.prefetchTimeout);
 
-    const runPrefetch = async () => {
+    const runPrefetch = async (reqChap, reqSent, reqCount) => {
         if (STATE.socketParked) return;
-        if (count === null) {
-            count = document.visibilityState === 'hidden'
-                ? BACKGROUND_PREFETCH_CHUNKS
-                : FOREGROUND_PREFETCH_CHUNKS;
+        const now = Date.now();
+        if (now < STATE.queueFullUntil) {
+            STATE.prefetchTimeout = setTimeout(() => {
+                prefetchNext(reqChap, reqSent, reqCount, true);
+            }, STATE.queueFullUntil - now + 50);
+            return;
         }
-        if (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) {
-            const connected = await waitForWebSocket();
-            if (!connected) return;
+        if (STATE.isPrefetching) {
+            STATE.prefetchPendingArgs = [reqChap, reqSent, reqCount];
+            return;
         }
-        if (!STATE.currentBook) return;
-
-        // HIGH PERFORMANCE LOOKUP: Create a Set of all indices currently being handled
-        const busyIndices = new Set();
-        STATE.appendQueue.forEach(c => busyIndices.add(`${c.chapterIndex}_${c.index}`));
-        STATE.chunkTimings.forEach(t => busyIndices.add(`${t.chapterIndex}_${t.index}`));
-        STATE.fetchingSet.forEach(s => busyIndices.add(s));
-
-        updatePrefetchUI();
-
-        let currentChapIdx = startChapter;
-        let currentSentIdx = startSentence + 1;
-
-        // Keep roughly PREFETCH_AHEAD_SECONDS of audio requested ahead rather
-        // than a fixed sentence count: in dialogue a dozen sentences can be
-        // ~20s, shorter than one slow Edge request, which drained the buffer.
-        const charBudget = PREFETCH_AHEAD_SECONDS * EST_CHARS_PER_SECOND * (STATE.settings.speed || 1);
-        const maxSentences = Math.ceil(count * PREFETCH_MAX_COUNT_FACTOR * playbackFactor());
-        let aheadChars = 0;
-
-        for (let i = 0; i < maxSentences && (i < count || aheadChars < charBudget); i++) {
-            // Check if we reached the end of the chapter
-            const currentChapter = STATE.currentBook.chapters[currentChapIdx];
-            const chapSentencesCount = currentChapter.count || (currentChapter.sentences ? currentChapter.sentences.length : 0);
-
-            if (currentSentIdx >= chapSentencesCount) {
-                currentChapIdx++;
-                currentSentIdx = 0;
-                if (currentChapIdx >= STATE.currentBook.chapters.length) break;
-                // Move to next chapter - we might need to load its metadata/sentences later
-                continue;
+        STATE.isPrefetching = true;
+        try {
+            let effectiveCount = reqCount;
+            if (effectiveCount === null) {
+                effectiveCount = document.visibilityState === 'hidden'
+                    ? BACKGROUND_PREFETCH_CHUNKS
+                    : FOREGROUND_PREFETCH_CHUNKS;
             }
-
-            // Ensure sentences are loaded for prefetching
-            if (!currentChapter.sentences) {
-                // For prefetching, we'll just stop here and wait for the chapter to be needed
-                // OR we can trigger a lazy load here. 
-                // Let's trigger a lazy load so prefetching continues smoothly.
-                await fetchChapterSentences(currentChapIdx);
+            if (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) {
+                const connected = await waitForWebSocket();
+                if (!connected) return;
             }
-            aheadChars += (STATE.currentBook.chapters[currentChapIdx].sentences?.[currentSentIdx] || '').length;
+            if (!STATE.currentBook) return;
 
-            const key = `${currentChapIdx}_${currentSentIdx}`;
-            if (busyIndices.has(key)) {
-                currentSentIdx++;
-                continue;
-            }
+            // HIGH PERFORMANCE LOOKUP: Create a Set of all indices currently being handled
+            const busyIndices = new Set();
+            STATE.appendQueue.forEach(c => busyIndices.add(`${c.chapterIndex}_${c.index}`));
+            STATE.chunkTimings.forEach(t => busyIndices.add(`${t.chapterIndex}_${t.index}`));
+            STATE.fetchingSet.forEach(s => busyIndices.add(s));
+            STATE.streamingRetryTimers.forEach((_, s) => busyIndices.add(s));
 
-            // --- OFFLINE CACHE CHECK ---
-            const cachedBlob = await OFFLINE_MANAGER.getBlob(STATE.currentBookId, currentChapIdx, currentSentIdx);
-            if (cachedBlob) {
-                console.log(`[Offline] Using cached audio for ${key}`);
-                const arrayBuffer = await cachedBlob.arrayBuffer();
+            updatePrefetchUI();
 
-                // Simulate a metadata arrival if needed, or just push directly
-                // For simplified logic, we assume metadata for cached blobs is not strictly needed for basic playback
-                // But normally we'd want the 'metadata' (word timings) too.
-                // For now, let's just push with empty metadata to allow fluid playback.
-                STATE.appendQueue.push({
+            let currentChapIdx = reqChap;
+            let currentSentIdx = reqSent + 1;
+
+            // Keep roughly PREFETCH_AHEAD_SECONDS of audio requested ahead rather
+            // than a fixed sentence count: in dialogue a dozen sentences can be
+            // ~20s, shorter than one slow Edge request, which drained the buffer.
+            const charBudget = PREFETCH_AHEAD_SECONDS * EST_CHARS_PER_SECOND * (STATE.settings.speed || 1);
+            const maxSentences = Math.ceil(effectiveCount * PREFETCH_MAX_COUNT_FACTOR * playbackFactor());
+            let aheadChars = 0;
+
+            for (let i = 0; i < maxSentences && (i < effectiveCount || aheadChars < charBudget); i++) {
+                if (STATE.fetchingSet.size + STATE.streamingRetryTimers.size >= MAX_IN_FLIGHT_PREFETCH) {
+                    break;
+                }
+                // Check if we reached the end of the chapter
+                const currentChapter = STATE.currentBook.chapters[currentChapIdx];
+                const chapSentencesCount = currentChapter.count || (currentChapter.sentences ? currentChapter.sentences.length : 0);
+
+                if (currentSentIdx >= chapSentencesCount) {
+                    currentChapIdx++;
+                    currentSentIdx = 0;
+                    if (currentChapIdx >= STATE.currentBook.chapters.length) break;
+                    // Move to next chapter - we might need to load its metadata/sentences later
+                    continue;
+                }
+
+                // Ensure sentences are loaded for prefetching
+                if (!currentChapter.sentences) {
+                    // For prefetching, we'll just stop here and wait for the chapter to be needed
+                    // OR we can trigger a lazy load here. 
+                    // Let's trigger a lazy load so prefetching continues smoothly.
+                    await fetchChapterSentences(currentChapIdx);
+                }
+                aheadChars += (STATE.currentBook.chapters[currentChapIdx].sentences?.[currentSentIdx] || '').length;
+
+                const key = `${currentChapIdx}_${currentSentIdx}`;
+                if (busyIndices.has(key)) {
+                    currentSentIdx++;
+                    continue;
+                }
+
+                // --- OFFLINE CACHE CHECK ---
+                const cachedBlob = await OFFLINE_MANAGER.getBlob(STATE.currentBookId, currentChapIdx, currentSentIdx);
+                if (cachedBlob) {
+                    console.log(`[Offline] Using cached audio for ${key}`);
+                    const arrayBuffer = await cachedBlob.arrayBuffer();
+
+                    // Simulate a metadata arrival if needed, or just push directly
+                    // For simplified logic, we assume metadata for cached blobs is not strictly needed for basic playback
+                    // But normally we'd want the 'metadata' (word timings) too.
+                    // For now, let's just push with empty metadata to allow fluid playback.
+                    STATE.appendQueue.push({
+                        index: currentSentIdx,
+                        chapterIndex: currentChapIdx,
+                        sessionId: STATE.sessionId,
+                        data: arrayBuffer,
+                        ttsSpeed: OFFLINE_MANAGER.speeds.get(`${STATE.currentBookId}_${key}`) ?? ttsSpeed(),
+                        metadata: [] // Cached blobs might not have word timings saved yet
+                    });
+                    processAppendQueue();
+                    currentSentIdx++;
+                    continue;
+                }
+
+                if (!STATE.currentBook) return;
+                let sentences = STATE.currentBook.chapters[currentChapIdx]?.sentences;
+                if (!sentences) {
+                    await fetchChapterSentences(currentChapIdx).catch(() => false);
+                    sentences = STATE.currentBook?.chapters[currentChapIdx]?.sentences;
+                    if (!sentences) break;
+                }
+                if (sentences[currentSentIdx] === undefined) break;
+                if (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) return;
+
+                STATE.fetchingSet.add(key);
+                busyIndices.add(key);
+                const text = applySkipDictionary(sentences[currentSentIdx]);
+                const { voice, pitch, volume } = STATE.settings;
+                const rate = ttsRate();
+
+                STATE.ws.send(JSON.stringify({
+                    type: "PREFETCH",
+                    parts: true, // progressive delivery: play the first piece without waiting for the rest
                     index: currentSentIdx,
                     chapterIndex: currentChapIdx,
-                    sessionId: STATE.sessionId,
-                    data: arrayBuffer,
-                    ttsSpeed: OFFLINE_MANAGER.speeds.get(`${STATE.currentBookId}_${key}`) ?? ttsSpeed(),
-                    metadata: [] // Cached blobs might not have word timings saved yet
-                });
-                processAppendQueue();
+                    text: text,
+                    voice: voice,
+                    rate: rate,
+                    pitch: pitch,
+                    volume: volume,
+                    numWorkers: STATE.settings.numWorkers,
+                    ...ttsToggles(),
+                    sessionId: STATE.sessionId
+                }));
+
                 currentSentIdx++;
-                continue;
             }
-
-            if (!STATE.currentBook) return;
-            let sentences = STATE.currentBook.chapters[currentChapIdx]?.sentences;
-            if (!sentences) {
-                await fetchChapterSentences(currentChapIdx).catch(() => false);
-                sentences = STATE.currentBook?.chapters[currentChapIdx]?.sentences;
-                if (!sentences) break;
+        } finally {
+            STATE.isPrefetching = false;
+            const pending = STATE.prefetchPendingArgs;
+            STATE.prefetchPendingArgs = null;
+            if (pending) {
+                prefetchNext(pending[0], pending[1], pending[2], true);
             }
-            if (sentences[currentSentIdx] === undefined) break;
-            if (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) return;
-
-            STATE.fetchingSet.add(key);
-            const text = applySkipDictionary(sentences[currentSentIdx]);
-            const { voice, pitch, volume } = STATE.settings;
-            const rate = ttsRate();
-
-            STATE.ws.send(JSON.stringify({
-                type: "PREFETCH",
-                parts: true, // progressive delivery: play the first piece without waiting for the rest
-                index: currentSentIdx,
-                chapterIndex: currentChapIdx,
-                text: text,
-                voice: voice,
-                rate: rate,
-                pitch: pitch,
-                volume: volume,
-                numWorkers: STATE.settings.numWorkers,
-                ...ttsToggles(),
-                sessionId: STATE.sessionId
-            }));
-
-            currentSentIdx++;
         }
     };
 
     if (immediate) {
-        runPrefetch();
+        runPrefetch(startChapter, startSentence, count);
     } else {
-        STATE.prefetchTimeout = setTimeout(runPrefetch, 15);
+        STATE.prefetchTimeout = setTimeout(() => runPrefetch(startChapter, startSentence, count), 15);
     }
 }
 
@@ -8780,6 +8862,7 @@ function expireSleepTimer() {
     STATE.appendQueue = [];
     STATE.chunkTimings = [];
     STATE.fetchingSet.clear();
+    clearStreamingRetries();
     STATE.metadataQueue = [];
 
     if (STATE.sourceBuffer && !STATE.sourceBuffer.updating) {
@@ -8976,6 +9059,7 @@ async function handlePlaybackStall() {
         // Reconnect WebSocket
         closeWebSocketIntentionally();
         STATE.fetchingSet.clear();
+        clearStreamingRetries();
         STATE.metadataQueue = [];
         STATE.appendQueue = [];
 
@@ -9006,8 +9090,8 @@ async function handlePlaybackStall() {
     STATE.appendQueue = [];
     STATE.chunkTimings = [];
     STATE.fetchingSet.clear();
+    clearStreamingRetries();
     STATE.metadataQueue = [];
-    STATE.streamingRetryCount.clear();
 
     // 3. Clear IndexedDB (Offline Storage) - "Dọn dẹp sạch cho cái mới đi vào"
     await OFFLINE_MANAGER.clearCache();
