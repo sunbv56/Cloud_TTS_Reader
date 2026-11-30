@@ -54,7 +54,8 @@ def _normalize_proxy(raw: str) -> str | None:
     return None
 
 
-EDGE_TTS_PROXY = _normalize_proxy(os.getenv("EDGE_TTS_PROXY", ""))
+EDGE_TTS_PROXY_ENABLED = os.getenv("EDGE_TTS_PROXY_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+EDGE_TTS_PROXY = _normalize_proxy(os.getenv("EDGE_TTS_PROXY", "")) if EDGE_TTS_PROXY_ENABLED else None
 # Start a parallel Edge attempt (alternating direct/proxy) when the current one
 # has produced no audio after this many seconds.
 EDGE_TTS_HEDGE_SECONDS = float(os.getenv("EDGE_TTS_HEDGE_SECONDS", "1.5"))
