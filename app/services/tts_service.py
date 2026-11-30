@@ -10,6 +10,7 @@ import edge_tts
 from app.core.config import (
     TTS_CHUNK_TIMEOUT_SECONDS,
     EDGE_TTS_PROXY,
+    EDGE_TTS_ATTEMPTS,
     EDGE_TTS_HEDGE_SECONDS,
     EDGE_TTS_PIECE_CHARS,
     EDGE_TTS_FIRST_PIECE_CHARS,
@@ -18,7 +19,6 @@ from app.core.config import (
 
 logger = logging.getLogger("cloud_tts_reader")
 
-EDGE_TTS_ATTEMPTS = 4
 EDGE_TTS_PIECE_CONCURRENCY = 3
 EDGE_TTS_PIECE_ROUNDS = 3
 EDGE_TTS_MAX_CONNECTIONS = 4  # bounds connection/RAM spikes on the 256MB VM
