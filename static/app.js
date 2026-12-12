@@ -68,6 +68,7 @@ let STATE = {
         voice: "vi-VN-HoaiMyNeural",
         speed: 1.0,
         pitch: "+0Hz",
+        chunkGap: 0.1,
         volume: "+0%",
         numWorkers: 2,
         useProxy: true, // allow the server's Edge proxy route
@@ -3816,6 +3817,11 @@ function scheduleAppendRetry(delay = 500) {
     }, delay);
 }
 
+function chunkGapSeconds() {
+    const gap = Number(STATE.settings.chunkGap);
+    return Number.isFinite(gap) ? Math.min(1, Math.max(0, gap)) : 0.1;
+}
+
 function processAppendQueue() {
     if (!STATE.sourceBuffer || STATE.sourceBuffer.updating || STATE.appendQueue.length === 0 || STATE.isAppending || STATE.isTransitioning) return;
 
@@ -3925,10 +3931,11 @@ function processAppendQueue() {
 
                     // Gối đầu chunk mới đè lên khoảng lặng thừa. 
                     // Cộng thêm 0.1s tạo nhịp nghỉ siêu ngắn tự nhiên, tránh bị dính chữ.
-                    startTime = Math.min(bufferEnd, exactSpeechEnd + 0.1);
+                    startTime = Math.max(0, exactSpeechEnd + chunkGapSeconds());
+                    if (startTime > bufferEnd + 1) startTime = bufferEnd;
                 } else {
                     // Dự phòng nếu không có metadata: Lùi cứng 0.15s
-                    startTime = Math.max(0, bufferEnd - 0.15);
+                    startTime = Math.max(0, bufferEnd - Math.max(0, 0.25 - chunkGapSeconds()));
                 }
             }
         }
@@ -7711,10 +7718,30 @@ audio.onended = () => {
     }
 };
 
+let gapJumpTimer = null;
+function scheduleGapJump(curTime) {
+    const ranges = audio.buffered;
+    for (let i = 0; i < ranges.length; i++) {
+        const start = ranges.start(i);
+        if (start > curTime && start - curTime <= 1.2) {
+            clearTimeout(gapJumpTimer);
+            const rate = audio.playbackRate || 1;
+            gapJumpTimer = setTimeout(() => {
+                if (audio.paused) return;
+                if (audio.currentTime < start) audio.currentTime = start + 0.001;
+            }, Math.max(0, ((start - curTime) * 1000) / rate));
+            return true;
+        }
+    }
+    return false;
+}
+
 audio.onwaiting = () => {
     if (!STATE.isPlaying || STATE.isTransitioning) return;
 
     const curTime = audio.currentTime;
+    // Deliberate pause between sentences leaves a hole in the buffer: wait it out, then jump over it.
+    if (STATE.sourceBuffer && scheduleGapJump(curTime)) return;
     const bufferEnd = STATE.sourceBuffer.buffered.length > 0
         ? STATE.sourceBuffer.buffered.end(STATE.sourceBuffer.buffered.length - 1)
         : 0;
@@ -7903,6 +7930,11 @@ document.getElementById('speed-range').oninput = (e) => {
     STATE.settings.speed = Math.round(parseFloat(e.target.value) * 100) / 100;
     document.getElementById('speed-val').innerText = formatSpeed(STATE.settings.speed);
     applyPlaybackRate();
+    scheduleBookSettingsSave();
+};
+document.getElementById('gap-range').oninput = (e) => {
+    STATE.settings.chunkGap = Math.round(parseFloat(e.target.value) * 100) / 100;
+    document.getElementById('gap-val').innerText = `${STATE.settings.chunkGap.toFixed(2)}s`;
     scheduleBookSettingsSave();
 };
 document.getElementById('pitch-range').oninput = (e) => {
@@ -8496,6 +8528,12 @@ function applySettingsToUI() {
     if (document.getElementById('speed-range')) {
         document.getElementById('speed-range').value = s.speed;
         document.getElementById('speed-val').innerText = formatSpeed(s.speed);
+    }
+
+    if (document.getElementById('gap-range')) {
+        const gap = Number.isFinite(Number(s.chunkGap)) ? Number(s.chunkGap) : 0.1;
+        document.getElementById('gap-range').value = gap;
+        document.getElementById('gap-val').innerText = `${gap.toFixed(2)}s`;
     }
 
     if (document.getElementById('pitch-range')) {

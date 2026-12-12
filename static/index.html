@@ -835,6 +835,11 @@
                     <input type="range" id="speed-range" class="range" min="0.5" max="5" step="0.05" value="1">
                 </div>
                 <div class="set-row set-row--range">
+                    <label for="gap-range" class="set-row__label" data-i18n="gap-label">Khoảng lặng giữa câu</label>
+                    <output id="gap-val" class="set-row__value mono" for="gap-range">0.10s</output>
+                    <input type="range" id="gap-range" class="range" min="0" max="1" step="0.05" value="0.1">
+                </div>
+                <div class="set-row set-row--range">
                     <label for="pitch-range" class="set-row__label" data-i18n="pitch-label">Cao độ</label>
                     <output id="pitch-val" class="set-row__value mono" for="pitch-range">+0Hz</output>
                     <input type="range" id="pitch-range" class="range" min="-20" max="20" step="1" value="0">

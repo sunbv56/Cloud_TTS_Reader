@@ -14,7 +14,7 @@ const bridge = () => window.MPW_BRIDGE || null;
 const appState = () => window.STATE || null;
 const WIDE = window.matchMedia('(min-width: 1024px)');
 
-const SPEED_PRESETS = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5];
+const SPEED_PRESETS = [1, 1.1, 1.2, 1.3, 2, 2.5, 3, 4];
 const SLEEP_CYCLE = [null, 15, 30, 60, 'chapter'];
 const VOLUME_KEY = 'player-volume';
 const SPEED_HINT_KEY = 'speed-hint-seen';
