@@ -318,6 +318,12 @@
                     </div>
                     <p id="current-chapter" class="reader-chapter" data-i18n="standby-mode">Standby Mode</p>
                 </div>
+                <button id="reader-mode-btn" type="button" class="icon-btn"
+                    title="Chế độ chỉ đọc (tắt audio)" aria-label="Chế độ chỉ đọc (tắt audio)"
+                    data-i18n-aria="read-only-toggle" data-i18n-title="read-only-toggle"
+                    aria-pressed="false">
+                    <svg class="ic" aria-hidden="true"><use href="#i-book"/></svg>
+                </button>
                 <button id="reader-type-btn" type="button" class="icon-btn"
                     title="Chữ đọc" aria-label="Chữ đọc" data-i18n-aria="reader-type" data-i18n-title="reader-type"
                     aria-haspopup="dialog" aria-expanded="false" aria-controls="reader-type-panel">
@@ -829,6 +835,11 @@
 
             <section id="settings-listen" class="set-group" aria-labelledby="settings-listen-h">
                 <h3 id="settings-listen-h" class="set-group__title" data-i18n="settings-listen">Nghe</h3>
+                <label class="set-row set-row--switch">
+                    <span class="set-row__label"><span data-i18n="read-only-label">Chỉ đọc (tắt audio)</span><small data-i18n="read-only-desc">Ẩn thanh phát, bấm câu không phát tiếng</small></span>
+                    <input type="checkbox" id="read-only-toggle" class="switch-input">
+                    <span class="switch" aria-hidden="true"></span>
+                </label>
                 <div class="set-row">
                     <label for="settings-voice" class="set-row__label" data-i18n="voice-label">Giọng đọc</label>
                     <select id="settings-voice" class="select select--sm" data-mirror="voice-select"></select>
