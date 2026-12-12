@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v24-speed-5x';
+const CACHE_NAME = 'cloud-tts-v25-chunk-gap';
 const ASSETS = [
     '/',
     '/static/index.html',
