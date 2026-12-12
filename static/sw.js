@@ -1,9 +1,12 @@
-const CACHE_NAME = 'cloud-tts-v23-nova-polish';
+const CACHE_NAME = 'cloud-tts-v26-ui-redesign';
 const ASSETS = [
     '/',
     '/static/index.html',
     '/static/app.js',
     '/static/css/console.css',
+    '/static/css/redesign-tokens-layout.css',
+    '/static/css/redesign-player-reader.css',
+    '/static/css/redesign-sheets-modals.css',
     '/static/css/mini-player.css',
     '/static/js/main.js',
     '/static/js/modules/i18n.js',

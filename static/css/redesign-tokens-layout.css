@@ -1,0 +1,551 @@
+/* ==========================================================================
+ * redesign-tokens-layout.css
+ * Readest-inspired 6-theme tokens + Qiaomu Bento Grid + Hallmark 6 disciplines
+ * Scope: tokens, html/body guards, #app-header, #sidebar-container, #discovery-mode
+ * ========================================================================== */
+
+/* ------------------------------------------------------------------ 1. Tokens */
+:root,
+:root[data-theme="slate"] {
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+    --radius-2xl: 24px;
+    --radius-pill: 999px;
+
+    --space-0: 0px;
+    --space-8: 64px;
+    --read-margin-x: 16px;
+    --read-margin-y: 28px;
+    --read-leading: var(--reader-leading, 1.58);
+
+    --elev-0: none;
+    --elev-1: 0 1px 2px var(--color-shadow);
+    --elev-2: 0 6px 18px var(--color-shadow);
+    --elev-3: 0 14px 36px var(--color-shadow);
+
+    --glass-bg: oklch(34% 0.02 250 / 0.88);
+    --glass-border: oklch(46% 0.022 250 / 0.72);
+}
+
+:root[data-theme="slate-deep"] {
+    --glass-bg: oklch(23% 0.016 250 / 0.94);
+    --glass-border: oklch(35% 0.018 250 / 0.75);
+    --elev-2: 0 4px 12px var(--color-shadow);
+}
+
+:root[data-theme="mist"] {
+    --glass-bg: oklch(97% 0.004 250 / 0.90);
+    --glass-border: oklch(84% 0.01 250 / 0.85);
+}
+
+:root[data-theme="sepia"] {
+    --glass-bg: oklch(95% 0.024 80 / 0.92);
+    --glass-border: oklch(81% 0.035 75 / 0.85);
+}
+
+:root[data-theme="sepia-dark"] {
+    --glass-bg: oklch(28% 0.024 62 / 0.90);
+    --glass-border: oklch(40% 0.028 64 / 0.75);
+}
+
+:root[data-theme="ember"] {
+    --glass-bg: oklch(20% 0.015 55 / 0.95);
+    --glass-border: oklch(31% 0.02 58 / 0.78);
+    --elev-2: 0 4px 12px var(--color-shadow);
+}
+
+/* ------------------------------------------------------------------ 2. Base */
+@layer base {
+    html,
+    body {
+        overflow-x: clip;
+    }
+
+    h1,
+    h2,
+    h3,
+    h4,
+    .shelf-title,
+    .resume__title,
+    .toc-head__title,
+    .shelf-empty__title {
+        font-style: normal;
+    }
+}
+
+/* ------------------------------------------------------------------ 3. Components */
+@layer components {
+    /* ---- #app-header ---- */
+    #app-header.app-header {
+        background: var(--glass-bg);
+        border-bottom: 1px solid var(--glass-border);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        gap: var(--space-2);
+        padding-left: max(var(--space-3), env(safe-area-inset-left));
+        padding-right: max(var(--space-3), env(safe-area-inset-right));
+    }
+
+    #app-header .icon-btn {
+        min-width: var(--tap);
+        min-height: var(--tap);
+        border-radius: var(--radius-md);
+        transition: background-color var(--dur-fast) var(--ease-out),
+                    color var(--dur-fast) var(--ease-out),
+                    transform var(--dur-fast) var(--ease-out);
+    }
+
+    @media (hover: hover) {
+        #app-header .icon-btn:hover {
+            background: var(--color-raised);
+        }
+    }
+
+    #app-header #logo-btn.wordmark {
+        min-height: var(--tap);
+        padding: 0 var(--space-2);
+        border-radius: var(--radius-md);
+    }
+
+    #app-header .hdr-keys kbd {
+        border-radius: var(--radius-xs);
+        background: var(--color-surface);
+        border-color: var(--color-line);
+        padding: 1px 6px;
+    }
+
+    #app-header #auth-btn {
+        min-height: var(--tap);
+        min-width: var(--tap);
+        padding: 0 var(--space-3);
+        border-radius: var(--radius-md);
+        box-shadow: var(--elev-1);
+    }
+
+    @media (max-width: 414px) {
+        #app-header.app-header {
+            gap: var(--space-1);
+            padding-left: max(var(--space-2), env(safe-area-inset-left));
+            padding-right: max(var(--space-2), env(safe-area-inset-right));
+        }
+
+        #app-header #auth-btn {
+            padding: 0 var(--space-2);
+        }
+    }
+
+    /* ---- #sidebar-container (Library & TOC tabs/list active state) ---- */
+    #sidebar-container.sidebar {
+        background: var(--color-paper);
+        gap: var(--space-3);
+        padding: var(--space-3);
+    }
+
+    @media (max-width: 1023.98px) {
+        #sidebar-container.sidebar:not(.hidden) {
+            box-shadow: var(--elev-3);
+            border-right: 1px solid var(--color-line);
+        }
+    }
+
+    #sidebar-container #close-sidebar {
+        min-width: var(--tap);
+        min-height: var(--tap);
+        border-radius: var(--radius-md);
+    }
+
+    #sidebar-container #sidebar-tabs.seg {
+        padding: var(--space-1);
+        border-radius: var(--radius-md);
+        background: var(--color-surface);
+        border: 1px solid var(--color-line);
+        gap: var(--space-1);
+    }
+
+    #sidebar-container #sidebar-tabs > [role="tab"] {
+        min-height: var(--tap);
+        border-radius: var(--radius-sm);
+        transition: background-color var(--dur-fast) var(--ease-out),
+                    color var(--dur-fast) var(--ease-out),
+                    box-shadow var(--dur-fast) var(--ease-out);
+    }
+
+    #sidebar-container #sidebar-tabs > [role="tab"][aria-selected="true"],
+    #sidebar-container #sidebar-tabs > [role="tab"].active {
+        background: var(--color-raised);
+        color: var(--color-text);
+        box-shadow: var(--elev-1);
+    }
+
+    #sidebar-container .lib-tools .search-field input,
+    #sidebar-container .toc-tools .search-field input {
+        min-height: var(--tap);
+    }
+
+    #sidebar-container #upload-book-btn,
+    #sidebar-container #toc-download-txt-btn,
+    #sidebar-container #toc-close-btn,
+    #sidebar-container #toc-select-mode-btn {
+        min-height: var(--tap);
+        min-width: var(--tap);
+        border-radius: var(--radius-md);
+    }
+
+    #sidebar-container .lib-filter.seg {
+        padding: 3px;
+        border-radius: var(--radius-md);
+        background: var(--color-surface);
+        border: 1px solid var(--color-line);
+    }
+
+    #sidebar-container .lib-filter > button {
+        min-height: 38px;
+        border-radius: var(--radius-sm);
+    }
+
+    @media (max-width: 768px) {
+        #sidebar-container .lib-filter > button {
+            min-height: var(--tap);
+        }
+    }
+
+    #sidebar-container .lib-filter > button[aria-pressed="true"] {
+        background: var(--color-raised);
+        color: var(--color-text);
+        box-shadow: var(--elev-1);
+    }
+
+    /* Library list active & hover states */
+    #sidebar-container #book-list.lib-list {
+        border-top: 1px solid var(--color-line);
+    }
+
+    #sidebar-container .lib-row {
+        transition: background-color var(--dur-fast) var(--ease-out);
+    }
+
+    #sidebar-container .lib-row[aria-current="true"] {
+        background: var(--color-surface);
+        box-shadow: inset 3px 0 0 var(--color-accent);
+    }
+
+    #sidebar-container .lib-row[aria-current="true"] .lib-row__title {
+        color: var(--color-accent);
+    }
+
+    #sidebar-container .lib-row__more {
+        min-width: var(--tap);
+        min-height: var(--tap);
+        border-radius: var(--radius-md);
+    }
+
+    /* TOC list active & hover states */
+    #sidebar-container #toc-list.toc-list {
+        border-top: 1px solid var(--color-line);
+    }
+
+    #sidebar-container .toc-row {
+        transition: background-color var(--dur-fast) var(--ease-out);
+    }
+
+    #sidebar-container .toc-row__main {
+        min-height: var(--tap);
+    }
+
+    #sidebar-container .toc-row__edit {
+        min-width: var(--tap);
+        min-height: var(--tap);
+        border-radius: var(--radius-md);
+    }
+
+    #sidebar-container .toc-row[aria-current="true"] {
+        background: var(--color-surface);
+        box-shadow: inset 3px 0 0 var(--color-accent), 0 -1px 0 var(--color-line);
+    }
+
+    /* ---- #discovery-mode (Bento Grid layout) ---- */
+    #discovery-mode .shelf {
+        max-width: 1160px;
+        padding: var(--space-4) var(--space-4) var(--space-7);
+        gap: var(--space-4);
+    }
+
+    @media (min-width: 768px) {
+        #discovery-mode .shelf {
+            padding: var(--space-5) var(--space-6) var(--space-8);
+            gap: var(--space-5);
+        }
+    }
+
+    @media (max-width: 374.98px) {
+        #discovery-mode .shelf {
+            padding: var(--space-3) var(--space-3) var(--space-7);
+            gap: var(--space-3);
+        }
+    }
+
+    #discovery-mode .shelf-head {
+        min-height: var(--tap);
+        gap: var(--space-3);
+    }
+
+    #discovery-mode #discovery-heading.shelf-title {
+        font-style: normal;
+        letter-spacing: -0.01em;
+    }
+
+    #discovery-mode #discovery-add-btn.shelf-add {
+        min-height: var(--tap);
+        border-radius: var(--radius-md);
+        padding: 0 var(--space-3);
+        background: var(--color-surface);
+        border: 1px solid var(--color-line);
+        box-shadow: var(--elev-1);
+    }
+
+    @media (hover: hover) {
+        #discovery-mode #discovery-add-btn.shelf-add:hover {
+            background: var(--color-raised);
+            border-color: var(--color-muted);
+        }
+    }
+
+    /* Bento Resume Card */
+    #discovery-mode #discovery-continue-card.resume {
+        border-radius: var(--radius-xl);
+        border: 1px solid var(--color-line);
+        background: var(--color-surface);
+        padding: var(--space-4);
+        gap: var(--space-3);
+        box-shadow: var(--elev-1);
+        transition: border-color var(--dur-fast) var(--ease-out),
+                    background-color var(--dur-fast) var(--ease-out),
+                    box-shadow var(--dur-fast) var(--ease-out);
+    }
+
+    @media (hover: hover) {
+        #discovery-mode #discovery-continue-card.resume:hover {
+            background: var(--color-raised);
+            border-color: var(--color-muted);
+            box-shadow: var(--elev-2);
+        }
+    }
+
+    #discovery-mode #discovery-continue-cover {
+        border-radius: var(--radius-md);
+        box-shadow: var(--elev-1);
+    }
+
+    #discovery-mode #discovery-continue-title {
+        font-style: normal;
+    }
+
+    #discovery-mode #discovery-continue-card .bar {
+        height: 5px;
+        border-radius: var(--radius-pill);
+        background: var(--color-line);
+    }
+
+    #discovery-mode #discovery-continue-progress.bar__fill {
+        border-radius: var(--radius-pill);
+    }
+
+    #discovery-mode #discovery-continue-btn.resume__btn {
+        min-height: var(--tap);
+        border-radius: var(--radius-pill);
+        padding: 0 var(--space-4);
+        box-shadow: var(--elev-1);
+    }
+
+    /* Clean Bento Filter / Search / Sort / View Bar */
+    #discovery-mode .shelf-tools {
+        padding: var(--space-2);
+        border-radius: var(--radius-lg);
+        border: 1px solid var(--color-line);
+        background: var(--color-surface);
+        gap: var(--space-2);
+    }
+
+    #discovery-mode .shelf-search input {
+        min-height: var(--tap);
+    }
+
+    #discovery-mode .shelf-filter.seg {
+        background: var(--color-paper);
+        border: 1px solid var(--color-line);
+        border-radius: var(--radius-md);
+        padding: 3px;
+    }
+
+    #discovery-mode .shelf-filter > button {
+        min-height: 38px;
+        border-radius: var(--radius-sm);
+    }
+
+    @media (max-width: 768px) {
+        #discovery-mode .shelf-filter > button {
+            min-height: var(--tap);
+        }
+    }
+
+    #discovery-mode .shelf-filter > button[aria-pressed="true"] {
+        background: var(--color-raised);
+        color: var(--color-text);
+        box-shadow: var(--elev-1);
+    }
+
+    #discovery-mode #discovery-sort.select {
+        min-height: var(--tap);
+        border-radius: var(--radius-md);
+        border: 1px solid var(--color-line);
+        background: var(--color-raised);
+    }
+
+    #discovery-mode .shelf-tools__row .seg--icons {
+        background: var(--color-paper);
+        border: 1px solid var(--color-line);
+        border-radius: var(--radius-md);
+        padding: 3px;
+    }
+
+    #discovery-mode #discovery-grid-view,
+    #discovery-mode #discovery-list-view {
+        min-width: var(--tap);
+        min-height: var(--tap);
+        border-radius: var(--radius-sm);
+    }
+
+    /* Bento Grid Book Cards */
+    #discovery-mode #discovery-grid.shelf-list--grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: var(--space-3);
+    }
+
+    @media (min-width: 600px) {
+        #discovery-mode #discovery-grid.shelf-list--grid {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: var(--space-4);
+        }
+    }
+
+    @media (min-width: 900px) {
+        #discovery-mode #discovery-grid.shelf-list--grid {
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: var(--space-4);
+        }
+    }
+
+    @media (min-width: 1120px) {
+        #discovery-mode #discovery-grid.shelf-list--grid {
+            grid-template-columns: repeat(5, minmax(0, 1fr));
+            gap: var(--space-4);
+        }
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card {
+        display: flex;
+        flex-direction: column;
+        border-radius: var(--radius-lg);
+        border: 1px solid var(--color-line);
+        background: var(--color-surface);
+        padding: var(--space-2);
+        box-shadow: var(--elev-0);
+        transition: border-color var(--dur-fast) var(--ease-out),
+                    background-color var(--dur-fast) var(--ease-out),
+                    box-shadow var(--dur-fast) var(--ease-out),
+                    transform var(--dur-fast) var(--ease-out);
+    }
+
+    @media (hover: hover) {
+        #discovery-mode #discovery-grid.shelf-list--grid .shelf-card:hover {
+            background: var(--color-raised);
+            border-color: var(--color-muted);
+            box-shadow: var(--elev-1);
+        }
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card[aria-current="true"] {
+        border-color: var(--color-accent);
+        background: var(--color-raised);
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card[aria-current="true"] .cover {
+        outline: none;
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__open {
+        border-radius: var(--radius-md);
+        gap: var(--space-2);
+        padding-bottom: var(--space-1);
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__open .cover {
+        width: 100%;
+        aspect-ratio: var(--cover-aspect);
+        border-radius: var(--radius-md);
+        margin-bottom: 0;
+        overflow: hidden;
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__title {
+        padding: 0 var(--space-1);
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__meta {
+        padding: 0 var(--space-1);
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__bar {
+        margin: 0 var(--space-1);
+        border-radius: var(--radius-pill);
+    }
+
+    /* Non-obscuring 44px menu trigger on top-right of card cover */
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__more {
+        top: var(--space-2);
+        right: var(--space-2);
+        width: var(--tap);
+        height: var(--tap);
+        min-width: var(--tap);
+        min-height: var(--tap);
+        z-index: 2;
+        display: grid;
+        place-items: center;
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__more::before {
+        width: 30px;
+        height: 30px;
+        border-radius: var(--radius-pill);
+        background: var(--glass-bg);
+        border: 1px solid var(--glass-border);
+        box-shadow: var(--elev-1);
+    }
+
+    @media (hover: none) {
+        #discovery-mode #discovery-grid.shelf-list--grid .shelf-card__more {
+            opacity: 1;
+        }
+    }
+
+    /* List View Bento Container */
+    #discovery-mode #discovery-grid.shelf-list--rows {
+        border: 1px solid var(--color-line);
+        border-radius: var(--radius-lg);
+        background: var(--color-surface);
+        overflow: hidden;
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--rows .lib-row:last-child {
+        border-bottom: none;
+    }
+
+    #discovery-mode #discovery-grid.shelf-list--rows .lib-row[aria-current="true"] {
+        background: var(--color-raised);
+        box-shadow: inset 3px 0 0 var(--color-accent);
+    }
+}
