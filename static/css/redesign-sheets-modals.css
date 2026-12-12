@@ -532,7 +532,7 @@
     .modal > .modal-card {
         gap: var(--space-4);
         max-height: min(92vh, 92dvh);
-        padding: 0 var(--modal-pad) calc(var(--modal-pad) + env(safe-area-inset-bottom));
+        padding: 0 var(--modal-pad) 0;
         border: 1px solid var(--color-line);
         border-bottom-width: 0;
         border-radius: var(--radius-xl, 18px) var(--radius-xl, 18px) 0 0;
@@ -545,7 +545,7 @@
 
     @media (min-width: 640px) {
         .modal > .modal-card {
-            padding: 0 var(--modal-pad) var(--modal-pad);
+            padding: 0 var(--modal-pad) 0;
             border-bottom-width: 1px;
             border-radius: var(--radius-xl, 18px);
         }
@@ -607,23 +607,24 @@
     /* Sticky Modal Footer Actions */
     .modal-actions {
         position: sticky;
-        bottom: calc(-1 * (var(--modal-pad) + env(safe-area-inset-bottom)));
+        bottom: 0;
         z-index: 3;
         display: flex;
         flex-wrap: wrap;
         justify-content: flex-end;
         gap: var(--space-2);
+        flex-shrink: 0;
         margin-top: auto;
         margin-inline: calc(-1 * var(--modal-pad));
-        padding: var(--space-3) var(--modal-pad) calc(var(--space-2) + env(safe-area-inset-bottom));
+        padding: var(--space-3) var(--modal-pad) calc(var(--modal-pad) + env(safe-area-inset-bottom));
         background: var(--color-raised);
         border-top: 1px solid var(--color-line);
     }
 
     @media (min-width: 640px) {
         .modal-actions {
-            bottom: calc(-1 * var(--modal-pad));
-            padding: var(--space-3) var(--modal-pad) var(--space-3);
+            bottom: 0;
+            padding: var(--space-3) var(--modal-pad) var(--modal-pad);
         }
     }
 
@@ -705,11 +706,14 @@
 
     #edit-chapter-modal .edit-text,
     #merge-chapters-modal .merge-text {
+        flex: 1 1 auto;
+        min-height: 10rem;
         border-radius: var(--radius-md);
         line-height: 1.6;
     }
 
     #merge-chapters-modal .merge-nav {
+        flex-shrink: 0;
         padding: var(--space-2);
         border-radius: var(--radius-md);
         background: var(--color-surface);
