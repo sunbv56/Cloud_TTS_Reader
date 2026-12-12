@@ -69,6 +69,7 @@ let STATE = {
         speed: 1.3,
         pitch: "+0Hz",
         chunkGap: 0.1,
+        readOnlyMode: false,
         volume: "+0%",
         numWorkers: 3,
         useProxy: false, // allow the server's Edge proxy route
@@ -6304,6 +6305,37 @@ async function renderChapter(index, expectedLoadGeneration = STATE.loadGeneratio
         });
         textContainer.appendChild(readerCopy);
 
+        const navFooter = document.createElement('nav');
+        navFooter.className = 'reader-nav-footer';
+        navFooter.setAttribute('aria-label', tr('toc-title-long', 'Điều hướng chương'));
+
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'btn btn--ghost';
+        prevBtn.dataset.readNav = 'prev';
+        prevBtn.disabled = index <= 0;
+        prevBtn.textContent = tr('read-only-prev-ch', 'Chương trước');
+
+        const posLabel = document.createElement('span');
+        posLabel.className = 'reader-nav-footer__pos mono';
+        posLabel.textContent = `${index + 1} / ${chapterCount}`;
+
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'btn btn--primary';
+        nextBtn.dataset.readNav = 'next';
+        nextBtn.disabled = index + 1 >= chapterCount;
+        nextBtn.textContent = tr('read-only-next-ch', 'Chương sau');
+
+        const listenBtn = document.createElement('button');
+        listenBtn.type = 'button';
+        listenBtn.className = 'btn btn--ghost reader-nav-footer__listen';
+        listenBtn.dataset.readNav = 'listen';
+        listenBtn.textContent = tr('read-only-listen-btn', 'Nghe audio');
+
+        navFooter.append(prevBtn, posLabel, nextBtn, listenBtn);
+        readerCopy.appendChild(navFooter);
+
         textContainer.scrollTop = 0;
         renderMinimap(index);
     });
@@ -6312,11 +6344,34 @@ async function renderChapter(index, expectedLoadGeneration = STATE.loadGeneratio
 
 // Tap a paragraph to play from it (one delegated listener instead of one per chunk).
 textContainer.addEventListener('click', event => {
+    const navBtn = event.target.closest('[data-read-nav]');
+    if (navBtn && textContainer.contains(navBtn)) {
+        const action = navBtn.dataset.readNav;
+        if (action === 'prev' && STATE.currentChapterIndex > 0) {
+            STATE.currentChapterIndex--;
+            STATE.currentSentenceIndex = 0;
+            void renderChapter(STATE.currentChapterIndex).then(() => saveProgress());
+        } else if (action === 'next' && STATE.currentBook && STATE.currentChapterIndex + 1 < STATE.currentBook.chapters.length) {
+            STATE.currentChapterIndex++;
+            STATE.currentSentenceIndex = 0;
+            void renderChapter(STATE.currentChapterIndex).then(() => saveProgress());
+        } else if (action === 'listen') {
+            applyReadOnlyMode(false, { announce: true });
+        }
+        return;
+    }
     const chunk = event.target.closest('.chunk-text');
     if (!chunk || !textContainer.contains(chunk)) return;
     if (window.getSelection?.().toString()) return;
     const index = Number(chunk.id.slice('sentence-'.length));
-    if (Number.isInteger(index)) playFromSentence(index);
+    if (!Number.isInteger(index)) return;
+    if (STATE.settings.readOnlyMode) {
+        STATE.currentSentenceIndex = index;
+        highlightSentence(index);
+        saveProgress();
+        return;
+    }
+    playFromSentence(index);
 });
 
 function renderMinimap(index) {
@@ -7088,6 +7143,7 @@ function isChunkAlreadyHandled(chapterIndex, index) {
 }
 
 async function prefetchNext(startChapter, startSentence, count = null, immediate = false) {
+    if (STATE.settings.readOnlyMode) return;
     if (STATE.prefetchTimeout) clearTimeout(STATE.prefetchTimeout);
 
     const runPrefetch = async (reqChap, reqSent, reqCount) => {
@@ -7243,6 +7299,7 @@ async function prefetchNext(startChapter, startSentence, count = null, immediate
 let playRequestsInFlight = 0;
 
 async function playFromSentence(...args) {
+    if (STATE.settings.readOnlyMode) return false;
     playRequestsInFlight++;
     try {
         return await startPlaybackFrom(...args);
@@ -8521,6 +8578,43 @@ function updatePipUI() {
     }
 }
 
+function applyReadOnlyMode(enabled, { save = true, announce = false } = {}) {
+    const on = Boolean(enabled);
+    STATE.settings.readOnlyMode = on;
+    document.documentElement.dataset.readOnly = on ? 'true' : 'false';
+
+    const modeBtn = document.getElementById('reader-mode-btn');
+    if (modeBtn) {
+        modeBtn.setAttribute('aria-pressed', String(on));
+        modeBtn.dataset.on = String(on);
+    }
+    const toggleEl = document.getElementById('read-only-toggle');
+    if (toggleEl) toggleEl.checked = on;
+
+    if (on) {
+        if (typeof audio !== 'undefined' && !audio.paused) audio.pause();
+        STATE.isPlaying = false;
+        closeWebSocketIntentionally();
+        const playUse = document.querySelector('#play-btn use');
+        if (playUse) playUse.setAttribute('href', '#i-play');
+        const cplayUse = document.querySelector('#cpanel-play use');
+        if (cplayUse) cplayUse.setAttribute('href', '#i-play');
+    }
+    if (save) scheduleBookSettingsSave();
+    if (announce && typeof APP_STATUS !== 'undefined') {
+        APP_STATUS.info(on
+            ? tr('read-only-on-toast', 'Đã bật chế độ chỉ đọc (tắt audio)')
+            : tr('read-only-off-toast', 'Đã bật lại chế độ nghe audio'));
+    }
+}
+
+document.getElementById('reader-mode-btn')?.addEventListener('click', () => {
+    applyReadOnlyMode(!STATE.settings.readOnlyMode, { announce: true });
+});
+document.getElementById('read-only-toggle')?.addEventListener('change', (e) => {
+    applyReadOnlyMode(Boolean(e.target.checked), { announce: true });
+});
+
 function applySettingsToUI() {
     const s = STATE.settings;
     if (document.getElementById('voice-select')) document.getElementById('voice-select').value = s.voice;
@@ -8556,6 +8650,7 @@ function applySettingsToUI() {
     if (document.getElementById('gtts-toggle')) {
         document.getElementById('gtts-toggle').checked = s.gttsFallback === true;
     }
+    applyReadOnlyMode(Boolean(s.readOnlyMode), { save: false });
 
     if (document.getElementById('font-size-range')) {
         document.getElementById('font-size-range').value = s.fontSize;
