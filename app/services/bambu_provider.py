@@ -132,17 +132,27 @@ def is_bambu_enabled() -> bool:
     return bool(config.BAMBU_ENABLED)
 
 
+def _has_required_model_files(model_dir: str) -> bool:
+    onnx_dir = os.path.join(model_dir, "onnx")
+    code_dir = os.path.join(model_dir, "code")
+    code_src_dir = os.path.join(code_dir, "src")
+    return (
+        os.path.isfile(os.path.join(onnx_dir, "bambu_bert.onnx"))
+        and os.path.isfile(os.path.join(onnx_dir, "bambu_synth.onnx"))
+        and os.path.isdir(os.path.join(model_dir, "voices"))
+        and (
+            os.path.isfile(os.path.join(code_dir, "bambu_onnx.py"))
+            or os.path.isfile(os.path.join(code_src_dir, "bambu_onnx.py"))
+        )
+    )
+
+
 def is_bambu_ready() -> bool:
     if not is_bambu_enabled() or not config.BAMBU_MODEL_DIR:
         return False
     if _bambu_instance is not None and _loaded_model_dir == config.BAMBU_MODEL_DIR:
         return True
-    model_dir = config.BAMBU_MODEL_DIR
-    return (
-        os.path.isfile(os.path.join(model_dir, "onnx", "bambu_bert.onnx"))
-        and os.path.isfile(os.path.join(model_dir, "onnx", "bambu_synth.onnx"))
-        and os.path.isdir(os.path.join(model_dir, "code"))
-    )
+    return _has_required_model_files(config.BAMBU_MODEL_DIR)
 
 
 def get_bambu_voices() -> list[dict]:
@@ -209,7 +219,7 @@ def _ensure_bambu_loaded():
         code_dir = os.path.join(model_dir, "code")
         code_src_dir = os.path.join(code_dir, "src")
 
-        if not os.path.isfile(bert_path) or not os.path.isfile(synth_path) or not os.path.isdir(code_dir):
+        if not _has_required_model_files(model_dir):
             if not config.BAMBU_AUTO_DOWNLOAD:
                 raise RuntimeError(
                     f"Bambu model files missing in {model_dir} and BAMBU_AUTO_DOWNLOAD is disabled"
@@ -220,7 +230,7 @@ def _ensure_bambu_loaded():
 
             lock_path = os.path.join(model_dir, ".bambu_download.lock")
             with FileLock(lock_path):
-                if not os.path.isfile(bert_path) or not os.path.isfile(synth_path) or not os.path.isdir(code_dir):
+                if not _has_required_model_files(model_dir):
                     logger.info("[Bambu] Downloading %s into %s", BAMBU_REPO_ID, model_dir)
                     snapshot_download(
                         repo_id=BAMBU_REPO_ID,
@@ -358,7 +368,7 @@ def _prune_cache_if_needed(cache_dir: str, max_bytes: int) -> None:
         total = 0
         for root, _dirs, files in os.walk(cache_dir):
             for name in files:
-                if not name.endswith(".mp3"):
+                if name.startswith(".") or not name.endswith(".mp3"):
                     continue
                 full = os.path.join(root, name)
                 try:
@@ -436,13 +446,16 @@ async def _synthesize_piece_bytes(
         )
 
     if mp3_bytes and cache_path:
-        await asyncio.to_thread(
-            _write_cache_and_prune,
-            cache_path,
-            mp3_bytes,
-            cache_dir,
-            config.BAMBU_CACHE_MAX_BYTES,
-        )
+        try:
+            await asyncio.to_thread(
+                _write_cache_and_prune,
+                cache_path,
+                mp3_bytes,
+                cache_dir,
+                config.BAMBU_CACHE_MAX_BYTES,
+            )
+        except OSError as exc:
+            logger.warning("[Bambu] Failed to write cache entry %s: %s", cache_path, exc)
 
     return mp3_bytes
 
