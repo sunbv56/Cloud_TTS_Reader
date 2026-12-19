@@ -296,13 +296,23 @@ function initVolume() {
     range.addEventListener('input', () => applyVolume(range.value));
 }
 
+function selectStructureSignature(selectEl) {
+    return [...selectEl.children].map(node => {
+        if (node.tagName === 'OPTGROUP') {
+            const opts = [...node.children].map(o => `${o.value}=${o.textContent}`).join(',');
+            return `G:${node.label}[${opts}]`;
+        }
+        return `O:${node.value}=${node.textContent}`;
+    }).join('|');
+}
+
 // ── Mirrors: panel/Settings copies of a canonical control ────────────────────
 function syncMirrors(root = document) {
     root.querySelectorAll('[data-mirror]').forEach(el => {
         const src = $(el.dataset.mirror);
         if (!src) return;
-        if (el.tagName === 'SELECT' && el.options.length !== src.options.length) {
-            el.replaceChildren(...[...src.options].map(opt => opt.cloneNode(true)));
+        if (el.tagName === 'SELECT' && selectStructureSignature(el) !== selectStructureSignature(src)) {
+            el.replaceChildren(...[...src.children].map(node => node.cloneNode(true)));
         }
         el.value = src.value;
         if (!el.dataset.mirrorBound) {

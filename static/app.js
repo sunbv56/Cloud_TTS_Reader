@@ -8617,7 +8617,10 @@ document.getElementById('read-only-toggle')?.addEventListener('change', (e) => {
 
 function applySettingsToUI() {
     const s = STATE.settings;
-    if (document.getElementById('voice-select')) document.getElementById('voice-select').value = s.voice;
+    const voiceSelect = document.getElementById('voice-select');
+    if (voiceSelect && [...voiceSelect.options].some(opt => opt.value === s.voice)) {
+        voiceSelect.value = s.voice;
+    }
 
     if (document.getElementById('speed-range')) {
         document.getElementById('speed-range').value = s.speed;
@@ -9855,8 +9858,72 @@ document.getElementById('reader-type-more')?.addEventListener('click', () => {
 });
 syncReaderTypePanel();
 
+async function loadAvailableVoices() {
+    const voiceSelect = document.getElementById('voice-select');
+    if (!voiceSelect) return;
+
+    const fallbackToDefaultVoice = (persist) => {
+        STATE.settings.voice = 'vi-VN-HoaiMyNeural';
+        voiceSelect.value = 'vi-VN-HoaiMyNeural';
+        if (persist) persistLocalSettings();
+        window.ConsolePlayer?.syncMirrors?.();
+    };
+
+    try {
+        const res = await fetch('/api/voices');
+        if (!res.ok) {
+            if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(false);
+            return;
+        }
+        const data = await res.json();
+        const bambu = data?.providers?.bambu;
+        if (!bambu?.enabled || !Array.isArray(bambu.voices) || bambu.voices.length === 0) {
+            if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(true);
+            return;
+        }
+
+        const bambuGroup = document.createElement('optgroup');
+        bambuGroup.label = 'Bambu Breeze (Local)';
+        for (const v of bambu.voices) {
+            if (!v || !v.id) continue;
+            const opt = document.createElement('option');
+            opt.value = String(v.id);
+            opt.textContent = String(v.label || v.id);
+            bambuGroup.appendChild(opt);
+        }
+
+        if (bambuGroup.children.length === 0) {
+            if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(true);
+            return;
+        }
+
+        const desiredVoice = STATE.settings.voice || voiceSelect.value;
+        const existingEdgeGroup = voiceSelect.querySelector('optgroup');
+        const edgeOptions = existingEdgeGroup
+            ? [...existingEdgeGroup.querySelectorAll('option')]
+            : [...voiceSelect.children].filter(node => node.tagName === 'OPTION');
+
+        const edgeGroup = document.createElement('optgroup');
+        edgeGroup.label = 'Edge TTS';
+        edgeOptions.forEach(opt => edgeGroup.appendChild(opt));
+
+        voiceSelect.replaceChildren(edgeGroup, bambuGroup);
+
+        const hasDesired = [...voiceSelect.options].some(opt => opt.value === desiredVoice);
+        if (hasDesired) {
+            voiceSelect.value = desiredVoice;
+            window.ConsolePlayer?.syncMirrors?.();
+        } else {
+            fallbackToDefaultVoice(true);
+        }
+    } catch (_) {
+        if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(false);
+    }
+}
+
 // Apply initial settings to UI on startup
 applySettingsToUI();
+void loadAvailableVoices();
 if (!STATE.currentBookId) {
     toggleDiscoveryMode(true);
 }

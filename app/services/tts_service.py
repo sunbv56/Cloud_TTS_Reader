@@ -16,6 +16,11 @@ from app.core.config import (
     EDGE_TTS_FIRST_PIECE_CHARS,
     GTTS_FALLBACK,
 )
+from app.services.bambu_provider import (
+    is_bambu_voice,
+    synthesize_bambu_chunks,
+    synthesize_bambu_pieces,
+)
 
 logger = logging.getLogger("cloud_tts_reader")
 
@@ -321,6 +326,10 @@ async def synthesize_pieces(
     """Yield each piece's chunks in reading order as soon as that piece (and
     all before it) is ready, while later pieces keep synthesizing in parallel.
     Word-boundary offsets stay relative to the piece's own audio."""
+    if is_bambu_voice(voice):
+        async for piece_chunks in synthesize_bambu_pieces(text, voice, rate, pitch, volume):
+            yield piece_chunks
+        return
     pieces = split_for_tts(text)
     limiter = asyncio.Semaphore(EDGE_TTS_PIECE_CONCURRENCY)
 
@@ -343,6 +352,10 @@ async def synthesize_chunks(
 ) -> AsyncGenerator[dict, None]:
     """Yield Edge TTS chunks for text on one continuous timeline, re-basing
     each piece's word-boundary offsets by the audio that precedes it."""
+    if is_bambu_voice(voice):
+        async for chunk in synthesize_bambu_chunks(text, voice, rate, pitch, volume):
+            yield chunk
+        return
     if len(split_for_tts(text)) == 1:
         async for chunk in _synthesize_piece(text.strip(), voice, rate, pitch, volume):
             yield chunk
