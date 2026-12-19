@@ -65,6 +65,13 @@ EDGE_TTS_PIECE_CHARS = int(os.getenv("EDGE_TTS_PIECE_CHARS", "180"))
 # The first piece is kept shorter so streamed playback starts sooner.
 EDGE_TTS_FIRST_PIECE_CHARS = int(os.getenv("EDGE_TTS_FIRST_PIECE_CHARS", "100"))
 GTTS_FALLBACK = os.getenv("GTTS_FALLBACK", "0").strip().lower() in ("1", "true", "yes")
+BAMBU_ENABLED = os.getenv("BAMBU_ENABLED", "0").strip().lower() in ("1", "true", "yes")
+BAMBU_MODEL_DIR = os.getenv("BAMBU_MODEL_DIR", "").strip()
+BAMBU_CACHE_DIR = os.getenv("BAMBU_CACHE_DIR", "").strip()
+BAMBU_CACHE_MAX_BYTES = int(os.getenv("BAMBU_CACHE_MAX_BYTES", str(3 * 1024 * 1024 * 1024)))
+BAMBU_NUM_THREADS = max(1, int(os.getenv("BAMBU_NUM_THREADS", "1")))
+BAMBU_MAX_CONCURRENCY = max(1, int(os.getenv("BAMBU_MAX_CONCURRENCY", "1")))
+BAMBU_AUTO_DOWNLOAD = os.getenv("BAMBU_AUTO_DOWNLOAD", "1").strip().lower() in ("1", "true", "yes")
 MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", str(150 * 1024)))
 
 # Segmentation settings

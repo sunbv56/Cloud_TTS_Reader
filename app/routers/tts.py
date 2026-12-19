@@ -5,11 +5,41 @@ from fastapi.responses import StreamingResponse, JSONResponse
 
 from app.core.config import MAX_DOWNLOAD_CHAPTERS, MAX_DOWNLOAD_SENTENCES
 from app.core.security import _verify_bearer_token, _validate_text_size
+from app.services.bambu_provider import (
+    get_bambu_voices,
+    is_bambu_enabled,
+    is_bambu_ready,
+)
 from app.services.tts_service import synthesize_chunks, set_tts_options, ChapterDownloadRequest
 
 logger = logging.getLogger("cloud_tts_reader")
 
 router = APIRouter(tags=["TTS"])
+
+_EDGE_VOICES = [
+    {"id": "vi-VN-HoaiMyNeural", "label": "Hoài My (Nữ - Việt Nam)"},
+    {"id": "vi-VN-NamMinhNeural", "label": "Nam Minh (Nam - Việt Nam)"},
+    {"id": "en-US-AriaNeural", "label": "Aria (Female - US)"},
+    {"id": "en-US-GuyNeural", "label": "Guy (Male - US)"},
+]
+
+
+@router.get("/api/voices")
+async def get_voices():
+    bambu_enabled = is_bambu_enabled()
+    return {
+        "providers": {
+            "edge": {
+                "enabled": True,
+                "voices": _EDGE_VOICES,
+            },
+            "bambu": {
+                "enabled": bambu_enabled,
+                "ready": is_bambu_ready(),
+                "voices": get_bambu_voices() if bambu_enabled else [],
+            },
+        }
+    }
 
 
 @router.get("/stream/audio")
