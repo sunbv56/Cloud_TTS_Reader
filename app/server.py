@@ -38,12 +38,12 @@ class _RevalidatedStaticFiles(StaticFiles):
 
     def file_response(self, full_path, *args, **kwargs):
         response = super().file_response(full_path, *args, **kwargs)
-        path_str = str(full_path)
-        if path_str.endswith("sw.js"):
+        path_obj = Path(full_path)
+        if path_obj.name == "sw.js":
             # Lets /static/sw.js register with scope '/' and forces browsers to fetch fresh SW bytes.
             response.headers["Service-Worker-Allowed"] = "/"
             response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
-        elif path_str.endswith(self._REVALIDATE_SUFFIXES):
+        elif path_obj.suffix in self._REVALIDATE_SUFFIXES:
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 

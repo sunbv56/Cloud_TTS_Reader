@@ -2802,6 +2802,7 @@ async function resetAudioEngine() {
     // Mark the intentional reset before pausing. The pause event must not
     // checkpoint the previous book under a newly selected book ID.
     STATE.isTransitioning = true;
+    suppressUpdateReloadUntil = Date.now() + 500;
 
     // 1. Explicitly stop playback and reset clock
     audio.pause();
@@ -7730,7 +7731,14 @@ audio.onpause = () => {
         saveProgress(true); // Checkpoint progress on manual pause or buffer wait
         if (STATE.user && !STATE.strictSyncMode) STATS_MANAGER.syncToFirestore();
     }
-    if (pendingAppUpdateVersion && !STATE.isTransitioning) {
+    if (
+        pendingAppUpdateVersion
+        && !STATE.isTransitioning
+        && !audio.ended
+        && !STATE.playLoading
+        && !STATE.isSwitchingChapter
+        && Date.now() >= suppressUpdateReloadUntil
+    ) {
         void applyAppUpdateReload(pendingAppUpdateVersion);
     }
 };
@@ -9444,56 +9452,52 @@ let lastAppUpdateCheckAt = 0;
 let isReloadingForUpdate = false;
 let pendingAppUpdateVersion = null;
 let updateToastShownForVersion = null;
+let suppressUpdateReloadUntil = 0;
 
-async function clearAppShellCaches() {
-    if (!('caches' in window)) return;
-    try {
-        const keys = await caches.keys();
-        await Promise.all(
-            keys
-                .filter(key => !key.startsWith('cloud-tts-covers-'))
-                .map(key => caches.delete(key))
-        );
-    } catch (_) {}
-}
-
-async function applyAppUpdateReload(nextVersion) {
+function applyAppUpdateReload(nextVersion) {
     if (isReloadingForUpdate) return;
-    const versionTag = String(nextVersion || 'sw-update');
+    const versionTag = typeof nextVersion === 'string' && nextVersion && nextVersion !== 'sw-update' ? nextVersion : null;
     try {
-        if (sessionStorage.getItem(APP_RELOADED_VERSION_KEY) === versionTag) {
-            if (nextVersion) localStorage.setItem(APP_VERSION_KEY, versionTag);
+        if (versionTag && sessionStorage.getItem(APP_RELOADED_VERSION_KEY) === versionTag) {
+            localStorage.setItem(APP_VERSION_KEY, versionTag);
             pendingAppUpdateVersion = null;
             return;
         }
-        sessionStorage.setItem(APP_RELOADED_VERSION_KEY, versionTag);
-        if (nextVersion) localStorage.setItem(APP_VERSION_KEY, versionTag);
+        if (versionTag) {
+            sessionStorage.setItem(APP_RELOADED_VERSION_KEY, versionTag);
+            localStorage.setItem(APP_VERSION_KEY, versionTag);
+        }
     } catch (_) {}
     isReloadingForUpdate = true;
     pendingAppUpdateVersion = null;
-    await clearAppShellCaches();
     window.location.reload();
 }
 
 function scheduleAppUpdate(nextVersion) {
-    const versionTag = String(nextVersion || 'sw-update');
-    try {
-        if (sessionStorage.getItem(APP_RELOADED_VERSION_KEY) === versionTag) {
-            if (nextVersion) localStorage.setItem(APP_VERSION_KEY, versionTag);
-            return;
-        }
-    } catch (_) {}
-    if (!STATE.isPlaying) {
-        void applyAppUpdateReload(versionTag);
+    const versionTag = typeof nextVersion === 'string' && nextVersion && nextVersion !== 'sw-update' ? nextVersion : null;
+    if (versionTag) {
+        try {
+            if (sessionStorage.getItem(APP_RELOADED_VERSION_KEY) === versionTag) {
+                localStorage.setItem(APP_VERSION_KEY, versionTag);
+                return;
+            }
+        } catch (_) {}
+    } else if (pendingAppUpdateVersion) {
         return;
     }
-    pendingAppUpdateVersion = versionTag;
-    if (updateToastShownForVersion !== versionTag) {
-        updateToastShownForVersion = versionTag;
+    const busyWithAudio = STATE.isPlaying || STATE.playLoading || STATE.isTransitioning;
+    if (!busyWithAudio) {
+        applyAppUpdateReload(versionTag);
+        return;
+    }
+    pendingAppUpdateVersion = versionTag || pendingAppUpdateVersion || 'sw-update';
+    const toastKey = versionTag || 'sw-update';
+    if (updateToastShownForVersion !== toastKey) {
+        updateToastShownForVersion = toastKey;
         APP_STATUS.toast(tr('app-update-available', 'Đã có bản mới. Sẽ tự tải lại khi bạn tạm dừng.'), 'info', {
             duration: 12000,
             key: 'app-update',
-            actions: [{ label: tr('app-update-now', 'Cập nhật ngay'), onClick: () => void applyAppUpdateReload(versionTag) }]
+            actions: [{ label: tr('app-update-now', 'Cập nhật ngay'), onClick: () => applyAppUpdateReload(pendingAppUpdateVersion) }]
         });
     }
 }
@@ -9510,7 +9514,7 @@ async function checkAppUpdate(force = false) {
         const serverVersion = typeof data?.version === 'string' ? data.version.trim() : '';
         if (!serverVersion) return;
         const currentVersion = localStorage.getItem(APP_VERSION_KEY);
-        if (!currentVersion) {
+        if (!currentVersion || currentVersion === 'sw-update') {
             localStorage.setItem(APP_VERSION_KEY, serverVersion);
             return;
         }
@@ -9525,7 +9529,7 @@ window.checkAppUpdate = checkAppUpdate;
 if ('serviceWorker' in navigator) {
     const hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (hadController) scheduleAppUpdate('sw-update');
+        if (hadController) void checkAppUpdate(true);
     });
 
     window.addEventListener('load', () => {
