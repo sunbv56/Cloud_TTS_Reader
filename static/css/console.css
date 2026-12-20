@@ -2814,7 +2814,7 @@
         transition: opacity var(--dur) var(--ease-out);
     }
     .loading-layer.hidden { display: none; }
-    .loading-layer.opacity-0 { opacity: 0; }
+    .loading-layer.opacity-0 { opacity: 0; pointer-events: none; }
     .loading-layer--fullscreen {
         inset: 0;
         align-items: center;

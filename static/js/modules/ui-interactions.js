@@ -284,6 +284,7 @@ function onTOCSheetKey(event) {
     // A dialog opened from the sheet (e.g. edit chapter) owns the keyboard.
     const active = document.activeElement;
     if (active && !sheet.contains(active) && active.closest?.('[aria-modal="true"]')) return;
+    if (window.isBlockingLoadingActive?.()) return;
     if (document.querySelector('.modal[aria-modal="true"]:not(.hidden)')) return;
     if (event.key === 'Escape') {
         event.preventDefault();
@@ -512,6 +513,7 @@ export const SettingsSheet = {
     },
 
     onKey(event) {
+        if (window.isBlockingLoadingActive?.()) return;
         // A dialog opened from Settings (e.g. confirm) owns the keyboard.
         if (document.querySelector('.modal[aria-modal="true"]:not(.hidden)')) return;
         if (event.key === 'Escape') {
@@ -784,7 +786,7 @@ export function initReaderMoreMenu() {
     });
     // Escape with focus outside the menu (e.g. after a pointer open).
     document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape' && isOpen) setOpen(false, { restoreFocus: true });
+        if (event.key === 'Escape' && isOpen && !window.isBlockingLoadingActive?.()) setOpen(false, { restoreFocus: true });
     });
 
     window.closeReaderMenu = () => setOpen(false);

@@ -150,7 +150,7 @@ function onStepperKey(event) {
         setSpeed(currentSpeed() + (event.key === 'ArrowUp' ? 0.05 : -0.05));
         return;
     }
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || window.isBlockingLoadingActive?.()) return;
     event.preventDefault();
     event.stopPropagation();
     setStepper(false, { restoreFocus: true });
@@ -753,6 +753,7 @@ function onPanelOutside(event) {
 }
 
 function onPanelKey(event) {
+    if (window.isBlockingLoadingActive?.()) return;
     if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
