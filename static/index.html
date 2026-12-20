@@ -1340,14 +1340,19 @@ Nội dung chương hai...</pre>
             </div>
         </div>
     </div>
-    <!-- Global loading: non-blocking progress card; the rest of the app stays usable -->
+    <!-- Global loading: non-blocking progress card by default; full-screen blocking dialog when .loading-layer--fullscreen -->
     <div id="global-loading" class="loading-layer hidden opacity-0" role="status" aria-live="polite">
         <div class="loading-line" aria-hidden="true"></div>
         <div class="loading-card">
-            <p id="loading-text" class="loading-card__title">Processing Masterpiece</p>
-            <p id="loading-subtext" class="loading-card__sub">Vui lòng đợi trong giây lát...</p>
+            <div class="loading-card__head">
+                <span class="loading-spinner" aria-hidden="true"></span>
+                <div class="loading-card__copy">
+                    <p id="loading-text" class="loading-card__title">Processing Masterpiece</p>
+                    <p id="loading-subtext" class="loading-card__sub">Vui lòng đợi trong giây lát...</p>
+                </div>
+            </div>
             <div id="loading-progress-container" class="hidden">
-                <div class="loading-card__bar">
+                <div class="loading-card__bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                     <div id="loading-progress-bar" class="loading-card__fill" style="width: 0%;"></div>
                 </div>
                 <div class="loading-card__meta">

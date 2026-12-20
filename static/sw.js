@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v27-ui-redesign';
+const CACHE_NAME = 'cloud-tts-v28-fullscreen-loading';
 const ASSETS = [
     '/',
     '/static/index.html',

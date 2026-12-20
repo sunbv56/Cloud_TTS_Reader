@@ -83,10 +83,14 @@ window.addEventListener('popstate', (event) => {
     const top = stack.pop();
     if (!top) return;
     let keepOpen = false;
-    try {
-        keepOpen = top.close() === false;
-    } catch (error) {
-        console.error('[layers]', error);
+    if (window.isBlockingLoadingActive?.()) {
+        keepOpen = true;
+    } else {
+        try {
+            keepOpen = top.close() === false;
+        } catch (error) {
+            console.error('[layers]', error);
+        }
     }
     if (keepOpen) {
         stack.push(top);

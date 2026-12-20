@@ -2582,16 +2582,65 @@ function applySkipDictionary(text) {
     return result.length > 0 ? result : ' ';
 }
 
-function showLoading(text = tr('loading-default', 'Đang xử lý'), { subtext = tr('loading-wait', 'Vui lòng đợi trong giây lát...'), progress = null, status = tr('loading-progress', 'Tiến trình') } = {}) {
+let loadingHideTimer = null;
+let loadingShowTimer = null;
+let loadingReturnFocusEl = null;
+
+function isBlockingLoadingActive() {
+    if (loadingHideTimer) return false;
+    const overlay = document.getElementById('global-loading');
+    return Boolean(overlay && overlay.classList.contains('loading-layer--fullscreen') && !overlay.classList.contains('hidden'));
+}
+window.isBlockingLoadingActive = isBlockingLoadingActive;
+
+function setLoadingProgressValue(progress) {
+    const progressContainer = document.getElementById('loading-progress-container');
+    const progressTrack = progressContainer?.querySelector('[role="progressbar"]');
+    const progressBar = document.getElementById('loading-progress-bar');
+    const progressPercent = document.getElementById('loading-percentage');
+    const safePercent = Math.max(0, Math.min(100, Math.round(progress)));
+    if (progressContainer) progressContainer.classList.remove('hidden');
+    if (progressTrack) progressTrack.setAttribute('aria-valuenow', String(safePercent));
+    if (progressBar) progressBar.style.width = `${safePercent}%`;
+    if (progressPercent) progressPercent.innerText = `${safePercent}%`;
+}
+
+function showLoading(text = tr('loading-default', 'Đang xử lý'), { subtext = tr('loading-wait', 'Vui lòng đợi trong giây lát...'), progress = null, status = tr('loading-progress', 'Tiến trình'), blocking = false } = {}) {
     const overlay = document.getElementById('global-loading');
     const textEl = document.getElementById('loading-text');
     const subtextEl = document.getElementById('loading-subtext');
     const progressContainer = document.getElementById('loading-progress-container');
-    const progressBar = document.getElementById('loading-progress-bar');
-    const progressPercent = document.getElementById('loading-percentage');
     const progressStatus = document.getElementById('loading-progress-status');
 
     if (overlay) {
+        if (loadingHideTimer) {
+            clearTimeout(loadingHideTimer);
+            loadingHideTimer = null;
+        }
+        if (loadingShowTimer) {
+            clearTimeout(loadingShowTimer);
+            loadingShowTimer = null;
+        }
+
+        overlay.classList.toggle('loading-layer--fullscreen', Boolean(blocking));
+        document.body.classList.toggle('is-loading-blocking', Boolean(blocking));
+        if (blocking) {
+            if (!overlay.classList.contains('loading-layer--fullscreen')) {
+                loadingReturnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+            }
+            overlay.setAttribute('role', 'dialog');
+            overlay.setAttribute('aria-modal', 'true');
+            overlay.setAttribute('aria-busy', 'true');
+            overlay.setAttribute('aria-labelledby', 'loading-text');
+            overlay.setAttribute('tabindex', '-1');
+        } else {
+            overlay.setAttribute('role', 'status');
+            overlay.removeAttribute('aria-modal');
+            overlay.removeAttribute('aria-busy');
+            overlay.removeAttribute('aria-labelledby');
+            overlay.removeAttribute('tabindex');
+        }
+
         if (textEl) textEl.innerText = text;
         if (subtextEl) {
             subtextEl.innerText = subtext;
@@ -2599,54 +2648,72 @@ function showLoading(text = tr('loading-default', 'Đang xử lý'), { subtext =
         }
         if (progressContainer) {
             if (progress !== null && Number.isFinite(progress)) {
-                progressContainer.classList.remove('hidden');
                 if (progressStatus) progressStatus.innerText = status;
-                const safePercent = Math.max(0, Math.min(100, Math.round(progress)));
-                if (progressBar) progressBar.style.width = `${safePercent}%`;
-                if (progressPercent) progressPercent.innerText = `${safePercent}%`;
+                setLoadingProgressValue(progress);
             } else {
                 progressContainer.classList.add('hidden');
             }
         }
         overlay.classList.remove('hidden');
         overlay.classList.add('flex');
-        setTimeout(() => overlay.classList.remove('opacity-0'), 10);
+        if (blocking) overlay.focus?.({ preventScroll: true });
+        loadingShowTimer = setTimeout(() => {
+            loadingShowTimer = null;
+            overlay.classList.remove('opacity-0');
+        }, 10);
     }
 }
 
 function updateLoadingProgress(progress, text = null, subtext = null, status = null) {
     const textEl = document.getElementById('loading-text');
     const subtextEl = document.getElementById('loading-subtext');
-    const progressContainer = document.getElementById('loading-progress-container');
-    const progressBar = document.getElementById('loading-progress-bar');
-    const progressPercent = document.getElementById('loading-percentage');
     const progressStatus = document.getElementById('loading-progress-status');
 
     if (text && textEl) textEl.innerText = text;
-    if (subtext && subtextEl) subtextEl.innerText = subtext;
+    if (subtext && subtextEl) {
+        subtextEl.innerText = subtext;
+        subtextEl.classList.remove('hidden');
+    }
     if (status && progressStatus) progressStatus.innerText = status;
 
-    if (progressContainer && progress !== null && Number.isFinite(progress)) {
-        progressContainer.classList.remove('hidden');
-        const safePercent = Math.max(0, Math.min(100, Math.round(progress)));
-        if (progressBar) progressBar.style.width = `${safePercent}%`;
-        if (progressPercent) progressPercent.innerText = `${safePercent}%`;
+    if (progress !== null && Number.isFinite(progress)) {
+        setLoadingProgressValue(progress);
     }
 }
 
 function hideLoading() {
     const overlay = document.getElementById('global-loading');
     if (overlay) {
+        if (loadingShowTimer) {
+            clearTimeout(loadingShowTimer);
+            loadingShowTimer = null;
+        }
+        if (loadingHideTimer) {
+            clearTimeout(loadingHideTimer);
+        }
+        document.body.classList.remove('is-loading-blocking');
+        overlay.removeAttribute('aria-busy');
         overlay.classList.add('opacity-0');
-        setTimeout(() => {
+        loadingHideTimer = setTimeout(() => {
+            loadingHideTimer = null;
+            const shouldRestoreFocus = overlay.contains(document.activeElement) && loadingReturnFocusEl;
+            const restoreEl = loadingReturnFocusEl;
+            loadingReturnFocusEl = null;
             overlay.classList.add('hidden');
-            overlay.classList.remove('flex');
+            overlay.classList.remove('flex', 'loading-layer--fullscreen');
+            overlay.setAttribute('role', 'status');
+            overlay.removeAttribute('aria-modal');
+            overlay.removeAttribute('aria-labelledby');
+            overlay.removeAttribute('tabindex');
             const progressContainer = document.getElementById('loading-progress-container');
+            const progressTrack = progressContainer?.querySelector('[role="progressbar"]');
             const progressBar = document.getElementById('loading-progress-bar');
             const progressPercent = document.getElementById('loading-percentage');
             if (progressContainer) progressContainer.classList.add('hidden');
+            if (progressTrack) progressTrack.setAttribute('aria-valuenow', '0');
             if (progressBar) progressBar.style.width = '0%';
             if (progressPercent) progressPercent.innerText = '0%';
+            if (shouldRestoreFocus && restoreEl?.isConnected) restoreEl.focus?.({ preventScroll: true });
         }, 400);
     }
 }
@@ -2949,6 +3016,10 @@ function topOpenModal() {
 
 document.addEventListener('keydown', event => {
     if (event.key !== 'Tab' || event.defaultPrevented) return;
+    if (isBlockingLoadingActive()) {
+        event.preventDefault();
+        return;
+    }
     const modal = topOpenModal();
     if (modal) trapTab(modal, event);
 });
@@ -3161,7 +3232,7 @@ if (imageManagerList) {
     imageManagerList.addEventListener('drop', event => processImageFiles(event.dataTransfer?.files || []));
 }
 document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || imageCropSession) return;
+    if (event.key !== 'Escape' || imageCropSession || isBlockingLoadingActive()) return;
     const isOpen = id => !document.getElementById(id)?.classList.contains('hidden');
     if (isOpen('upload-files-modal')) {
         closeUploadFilesModal();
@@ -5170,6 +5241,12 @@ async function mergeChapterFile(event, bookId, bookData) {
     if (!newFile || !STATE.user) return;
     const filename = bookData.filename || (bookId.replace('book_', '') + '.txt');
     APP_STATUS.set(tr('merge-parsing', 'Đang phân tích chương...'));
+    showLoading(tr('merge-parsing', 'Đang phân tích chương...'), {
+        subtext: newFile.name,
+        progress: 30,
+        status: tr('merge-parsing-step', 'Phân tích file'),
+        blocking: true
+    });
     try {
         const formData = new FormData();
         formData.append('userId', STATE.user.uid);
@@ -5177,6 +5254,7 @@ async function mergeChapterFile(event, bookId, bookData) {
         const response = await authFetch('/api/parse-import', { method: 'POST', body: formData });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'Không thể phân tích file.');
+        updateLoadingProgress(100, null, tr('merge-opening-preview', 'Đang mở bản xem trước...'), tr('upload-done', 'Hoàn tất'));
         mergeSession = {
             bookId, filename, activeIndex: 0,
             chapters: data.chapters.map(chapter => ({ ...chapter, included: true }))
@@ -5187,6 +5265,8 @@ async function mergeChapterFile(event, bookId, bookData) {
     } catch (error) {
         console.error('[Merge preview] Error:', error);
         APP_STATUS.error(error, tr('merge-preview-failed', 'Không thể mở bản xem trước nối chương.'));
+    } finally {
+        hideLoading();
     }
 }
 
@@ -5389,17 +5469,25 @@ async function confirmMergeChapters() {
         APP_STATUS.toast(tr('merge-select-one', 'Hãy chọn ít nhất một chương có nội dung.'));
         return;
     }
+    const { bookId, filename } = mergeSession;
+    const returnTarget = modalReturnFocus.get('merge-chapters-modal');
     const button = document.getElementById('confirm-merge-btn');
     setButtonLoading(button, true, tr('merging', 'Đang nối chương...'));
     APP_STATUS.set(tr('merging-count', 'Đang nối {count} chương...', { count: chapters.length }));
+    showLoading(tr('merging-count', 'Đang nối {count} chương...', { count: chapters.length }), {
+        subtext: tr('merge-uploading', 'Đang gửi dữ liệu và cập nhật truyện lên cloud...'),
+        progress: 20,
+        status: tr('merging', 'Đang nối chương'),
+        blocking: true
+    });
     try {
         const response = await authFetch('/api/append-chapters', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 userId: STATE.user.uid,
-                bookId: mergeSession.bookId,
-                filename: mergeSession.filename,
+                bookId: bookId,
+                filename: filename,
                 chapters: chapters
             })
         });
@@ -5409,11 +5497,10 @@ async function confirmMergeChapters() {
             throw new Error(errorMsg);
         }
 
-        const { bookId, filename } = mergeSession;
         STATE.libraryTocCache.delete(bookId);
-        const returnTarget = modalReturnFocus.get('merge-chapters-modal');
         closeMergeModal();
 
+        updateLoadingProgress(55, null, tr('merge-syncing-meta', 'Đang đồng bộ mục lục & tiến độ...'), tr('upload-init', 'Khởi tạo'));
         // Fetch fresh metadata from backend to sync total chunks and state
         const metaRes = await authFetch(`/api/stories/${encodeURIComponent(STATE.user.uid)}/${encodeURIComponent(bookId)}/metadata`);
         if (metaRes.ok) {
@@ -5440,11 +5527,14 @@ async function confirmMergeChapters() {
             }
 
             if (STATE.currentBookId === bookId) {
+                updateLoadingProgress(80, null, tr('merge-refreshing', 'Đang làm mới nội dung & thư viện...'), tr('upload-done', 'Hoàn tất'));
                 await loadBook(bookInfo, bookId, filename);
             }
         }
 
+        updateLoadingProgress(90, null, tr('merge-refreshing-lib', 'Đang làm mới thư viện...'), tr('upload-done', 'Hoàn tất'));
         await refreshLibrary();
+        updateLoadingProgress(100, null, tr('merge-status-done', 'Nối chương thành công'), tr('upload-done', 'Hoàn tất'));
         returnFocusTo(returnTarget);
         APP_STATUS.set(tr('merge-status-done', 'Nối chương thành công'));
         APP_STATUS.toast(tr('merge-done', 'Đã nối {count} chương thành công.', { count: chapters.length }), 'success');
@@ -5452,6 +5542,7 @@ async function confirmMergeChapters() {
         console.error('[Merge save] Error:', error);
         APP_STATUS.error(error, tr('merge-failed', 'Nối chương thất bại; bạn có thể thử lại.'));
     } finally {
+        hideLoading();
         setButtonLoading(button, false);
     }
 }
@@ -5665,7 +5756,8 @@ const handleFileUpload = async (e) => {
     showLoading(tr('upload-book-title', 'Đang tải lên {name}', { name: file.name }), {
         subtext: tr('upload-book-checking', 'Đang kiểm tra & phân tách chương...'),
         progress: 10,
-        status: tr('upload-book-step', 'Tải sách')
+        status: tr('upload-book-step', 'Tải sách'),
+        blocking: true
     });
     const uploaderUid = STATE.user.uid;
     const formData = new FormData();
@@ -5691,7 +5783,8 @@ const handleFileUpload = async (e) => {
                 showLoading(tr('upload-book-title', 'Đang tải lên {name}', { name: file.name }), {
                     subtext: tr('upload-book-checking', 'Đang kiểm tra & phân tách chương...'),
                     progress: 10,
-                    status: tr('upload-book-step', 'Tải sách')
+                    status: tr('upload-book-step', 'Tải sách'),
+                    blocking: true
                 });
             }
         }
@@ -8413,7 +8506,7 @@ function initPocketModeControls() {
 
     // Keyboard shortcut Escape to immediately exit Pocket Mode
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && STATE.isLiteMode) {
+        if (e.key === 'Escape' && STATE.isLiteMode && !isBlockingLoadingActive()) {
             dimPocketOverlay();
             applyLiteMode(false);
             if (window.APP_STATUS) APP_STATUS.toast(tr('pocket-unlocked', 'Đã mở khoá màn hình'), 'info');
@@ -9303,6 +9396,7 @@ console.log("NOVA initialized.");
 // Shift + → / ]  → Chương tiếp theo (next chapter)
 // Shift + ← / [  → Chương trước (prev chapter)
 document.addEventListener('keydown', async (e) => {
+    if (isBlockingLoadingActive()) return;
     // Bỏ qua nếu đang gõ trong input, textarea, hoặc contenteditable
     const tag = document.activeElement?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) return;
