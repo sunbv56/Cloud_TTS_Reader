@@ -2802,6 +2802,7 @@ async function resetAudioEngine() {
     // Mark the intentional reset before pausing. The pause event must not
     // checkpoint the previous book under a newly selected book ID.
     STATE.isTransitioning = true;
+    suppressUpdateReloadUntil = Date.now() + 500;
 
     // 1. Explicitly stop playback and reset clock
     audio.pause();
@@ -7730,6 +7731,16 @@ audio.onpause = () => {
         saveProgress(true); // Checkpoint progress on manual pause or buffer wait
         if (STATE.user && !STATE.strictSyncMode) STATS_MANAGER.syncToFirestore();
     }
+    if (
+        pendingAppUpdateVersion
+        && !STATE.isTransitioning
+        && !audio.ended
+        && !STATE.playLoading
+        && !STATE.isSwitchingChapter
+        && Date.now() >= suppressUpdateReloadUntil
+    ) {
+        void applyAppUpdateReload(pendingAppUpdateVersion);
+    }
 };
 
 // In-app rename dialog (themeable, unlike prompt()). Resolves to the trimmed
@@ -9431,12 +9442,101 @@ document.addEventListener('keydown', async (e) => {
     }
 });
 
-// --- Service Worker Registration for PWA ---
+// --- Service Worker Registration & Automatic Hard-Reload Updates ---
+const APP_VERSION_KEY = 'app-build-version';
+const APP_RELOADED_VERSION_KEY = 'app-reloaded-version';
+const APP_UPDATE_CHECK_MS = 30_000;
+const APP_UPDATE_POLL_MS = 10 * 60_000;
+let swRegistration = null;
+let lastAppUpdateCheckAt = 0;
+let isReloadingForUpdate = false;
+let pendingAppUpdateVersion = null;
+let updateToastShownForVersion = null;
+let suppressUpdateReloadUntil = 0;
+
+function applyAppUpdateReload(nextVersion) {
+    if (isReloadingForUpdate) return;
+    const versionTag = typeof nextVersion === 'string' && nextVersion && nextVersion !== 'sw-update' ? nextVersion : null;
+    try {
+        if (versionTag && sessionStorage.getItem(APP_RELOADED_VERSION_KEY) === versionTag) {
+            localStorage.setItem(APP_VERSION_KEY, versionTag);
+            pendingAppUpdateVersion = null;
+            return;
+        }
+        if (versionTag) {
+            sessionStorage.setItem(APP_RELOADED_VERSION_KEY, versionTag);
+            localStorage.setItem(APP_VERSION_KEY, versionTag);
+        }
+    } catch (_) {}
+    isReloadingForUpdate = true;
+    pendingAppUpdateVersion = null;
+    window.location.reload();
+}
+
+function scheduleAppUpdate(nextVersion) {
+    const versionTag = typeof nextVersion === 'string' && nextVersion && nextVersion !== 'sw-update' ? nextVersion : null;
+    if (versionTag) {
+        try {
+            if (sessionStorage.getItem(APP_RELOADED_VERSION_KEY) === versionTag) {
+                localStorage.setItem(APP_VERSION_KEY, versionTag);
+                return;
+            }
+        } catch (_) {}
+    } else if (pendingAppUpdateVersion) {
+        return;
+    }
+    const busyWithAudio = STATE.isPlaying || STATE.playLoading || STATE.isTransitioning;
+    if (!busyWithAudio) {
+        applyAppUpdateReload(versionTag);
+        return;
+    }
+    pendingAppUpdateVersion = versionTag || pendingAppUpdateVersion || 'sw-update';
+    const toastKey = versionTag || 'sw-update';
+    if (updateToastShownForVersion !== toastKey) {
+        updateToastShownForVersion = toastKey;
+        APP_STATUS.toast(tr('app-update-available', 'Đã có bản mới. Sẽ tự tải lại khi bạn tạm dừng.'), 'info', {
+            duration: 12000,
+            key: 'app-update',
+            actions: [{ label: tr('app-update-now', 'Cập nhật ngay'), onClick: () => applyAppUpdateReload(pendingAppUpdateVersion) }]
+        });
+    }
+}
+
+async function checkAppUpdate(force = false) {
+    const now = Date.now();
+    if (!force && now - lastAppUpdateCheckAt < APP_UPDATE_CHECK_MS) return;
+    lastAppUpdateCheckAt = now;
+    try {
+        swRegistration?.update?.().catch(() => {});
+        const res = await fetch('/api/version', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const serverVersion = typeof data?.version === 'string' ? data.version.trim() : '';
+        if (!serverVersion) return;
+        const currentVersion = localStorage.getItem(APP_VERSION_KEY);
+        if (!currentVersion || currentVersion === 'sw-update') {
+            localStorage.setItem(APP_VERSION_KEY, serverVersion);
+            return;
+        }
+        if (currentVersion !== serverVersion) {
+            scheduleAppUpdate(serverVersion);
+        }
+    } catch (_) {}
+}
+
+window.checkAppUpdate = checkAppUpdate;
+
 if ('serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (hadController) void checkAppUpdate(true);
+    });
+
     window.addEventListener('load', () => {
         // The server sends Service-Worker-Allowed: / so the worker can control the app page.
-        navigator.serviceWorker.register('/static/sw.js', { scope: '/' })
+        navigator.serviceWorker.register('/static/sw.js', { scope: '/', updateViaCache: 'none' })
             .then(registration => {
+                swRegistration = registration;
                 registration.update();
                 console.log('ServiceWorker registration successful with scope: ', registration.scope);
             })
@@ -9451,6 +9551,20 @@ if ('serviceWorker' in navigator) {
         }).catch(() => {});
     });
 }
+
+window.addEventListener('load', () => {
+    void checkAppUpdate(true);
+});
+document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+        void checkAppUpdate(false);
+    }
+});
+setInterval(() => {
+    if (document.visibilityState === 'visible') {
+        void checkAppUpdate(false);
+    }
+}, APP_UPDATE_POLL_MS);
 
 // --- Edit Chapter Logic ---
 let editingChapterIndex = -1;

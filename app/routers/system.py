@@ -1,6 +1,8 @@
+import hashlib
 import os
 import re
 import time
+from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from app.core.config import STATIC_DIR
@@ -10,6 +12,24 @@ router = APIRouter(tags=["System"])
 
 _HOST_RE = re.compile(r"^[A-Za-z0-9.-]+(:\d{1,5})?$")
 _index_html: str | None = None
+
+
+def _compute_asset_version() -> str:
+    root = Path(STATIC_DIR)
+    candidates = [root / "index.html", root / "app.js", root / "sw.js"]
+    candidates.extend(sorted((root / "css").glob("*.css")))
+    candidates.extend(sorted((root / "js").rglob("*.js")))
+    h = hashlib.sha256()
+    for path in candidates:
+        if path.is_file():
+            h.update(path.relative_to(root).as_posix().encode("utf-8"))
+            h.update(b"\0")
+            h.update(path.read_bytes())
+            h.update(b"\0")
+    return h.hexdigest()[:12]
+
+
+_ASSET_VERSION = _compute_asset_version()
 
 
 def _request_origin(request: Request) -> str:
@@ -27,7 +47,18 @@ async def get_index(request: Request):
     if _index_html is None:
         with open(os.path.join(STATIC_DIR, "index.html"), encoding="utf-8") as f:
             _index_html = f.read()
-    return HTMLResponse(_index_html.replace("__ORIGIN__", _request_origin(request)), headers={"Cache-Control": "no-cache"})
+    return HTMLResponse(
+        _index_html.replace("__ORIGIN__", _request_origin(request)),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@router.get("/api/version")
+async def api_version():
+    return JSONResponse(
+        {"version": _ASSET_VERSION},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/api/ping")
