@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v28-fullscreen-loading';
+const CACHE_NAME = 'cloud-tts-v29-auto-update';
 const ASSETS = [
     '/',
     '/static/index.html',
@@ -26,7 +26,7 @@ const ASSETS = [
 self.addEventListener('install', (event) => {
     event.waitUntil(
         caches.open(CACHE_NAME)
-            .then((cache) => cache.addAll(ASSETS))
+            .then((cache) => cache.addAll(ASSETS.map((asset) => new Request(asset, { cache: 'reload' }))))
             .then(() => self.skipWaiting())
     );
 });
@@ -44,8 +44,8 @@ self.addEventListener('activate', (event) => {
     );
 });
 
-// App-shell files are network-first so installed PWAs receive performance
-// fixes promptly. API, WebSocket and user data are never put in this cache.
+// App-shell files always bypass the browser HTTP cache when online so mobile/PWA
+// users receive updates without manual hard reload; offline falls back to cache.
 self.addEventListener('fetch', (event) => {
     const request = event.request;
     if (request.method !== 'GET') return;
@@ -56,8 +56,12 @@ self.addEventListener('fetch', (event) => {
         && (url.pathname === '/' || url.pathname.startsWith('/static/'));
     if (!isAppShell) return;
 
+    const networkRequest = request.mode === 'navigate'
+        ? new Request(url.href, { cache: 'no-store', credentials: 'same-origin' })
+        : new Request(request, { cache: 'no-store' });
+
     event.respondWith(
-        fetch(request)
+        fetch(networkRequest)
             .then((response) => {
                 if (response.ok) {
                     const copy = response.clone();
