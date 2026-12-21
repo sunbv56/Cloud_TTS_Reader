@@ -78,12 +78,7 @@ function formatSpeed(value) {
 }
 
 function readStoredSpeed() {
-    try {
-        const saved = JSON.parse(localStorage.getItem('reader-settings-v1') || '{}');
-        return Number(saved.speed) || 1;
-    } catch (_) {
-        return 1;
-    }
+    return 1;
 }
 
 function currentSpeed() {
@@ -244,6 +239,7 @@ function initSpeedChip() {
     });
     // This listener can run before app.js updates STATE.settings.speed, so paint from the slider value itself.
     $('speed-range')?.addEventListener('input', (event) => paintSpeed(event.target.value));
+    document.addEventListener('nova:speed-sync', (event) => paintSpeed(event.detail?.speed));
 }
 
 // ── Pitch & volume ───────────────────────────────────────────────────────────
