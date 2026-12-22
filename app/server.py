@@ -7,6 +7,7 @@ _PKG_ROOT = Path(__file__).resolve().parent.parent
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -55,6 +56,9 @@ def create_app() -> FastAPI:
     application.include_router(tts.router)
     application.include_router(books.router)
     application.include_router(ws_tts.router)
+    if os.getenv("ENABLE_COSMOS", "").strip().lower() in ("1", "true", "yes"):
+        from app.routers import cosmos
+        application.include_router(cosmos.router)
     return application
 
 

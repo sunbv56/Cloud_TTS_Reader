@@ -1,6 +1,6 @@
-import * as THREE from '/vendor/three/build/three.module.js';
-import { OrbitControls } from '/vendor/three/examples/jsm/controls/OrbitControls.js';
-import { gsap } from '/vendor/gsap/index.js';
+import * as THREE from './vendor/three/build/three.module.js';
+import { OrbitControls } from './vendor/three/examples/jsm/controls/OrbitControls.js';
+import { gsap } from './vendor/gsap/index.js';
 
 const HOST_PALETTES = {
   fanqie: {

@@ -1,5 +1,7 @@
-import * as galaxy from '/galaxy.js';
-import * as ink from '/ink.js';
+import * as galaxy from './galaxy.js';
+import * as ink from './ink.js';
+
+const BASE = window.location.pathname.startsWith('/cosmos') ? '/cosmos' : '';
 
 const ROOM_RE = /^[a-z0-9_-]{1,24}$/;
 const STORAGE_ECO = 'altare:eco';
@@ -55,8 +57,10 @@ function readInitialFps(ecoDefault) {
 }
 
 function normalizeRoute(pathname) {
-  if (!pathname || pathname === '/') return '/galaxy';
-  const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  let raw = pathname || '/';
+  if (BASE && raw.startsWith(BASE)) raw = raw.slice(BASE.length) || '/';
+  if (!raw || raw === '/') return '/galaxy';
+  const trimmed = raw.length > 1 ? raw.replace(/\/+$/, '') : raw;
   return Object.prototype.hasOwnProperty.call(ROUTES, trimmed) ? trimmed : '/galaxy';
 }
 
@@ -172,7 +176,7 @@ async function fetchNovels() {
   if (novelsFetchPromise) return novelsFetchPromise;
   novelsFetchPromise = (async () => {
     try {
-      const res = await fetch('/api/novels', {
+      const res = await fetch(`${BASE}/api/novels`, {
         headers: { Accept: 'application/json' },
       });
       if (!res.ok) return getNovels();
@@ -207,7 +211,7 @@ async function triggerMockUpdate() {
   if (btnTestBeamEl) btnTestBeamEl.disabled = true;
 
   try {
-    const res = await fetch('/api/dev/mock-update', {
+    const res = await fetch(`${BASE}/api/dev/mock-update`, {
       method: 'POST',
       headers: { Accept: 'application/json' },
     });
@@ -265,8 +269,9 @@ function mountRoute(pathname, options = {}) {
   if (route === currentRoute && activeModule) return;
 
   if (options.push) {
-    const nextUrl = `${route}${window.location.search}`;
-    if (window.location.pathname !== route) {
+    const fullPath = `${BASE}${route}`;
+    const nextUrl = `${fullPath}${window.location.search}`;
+    if (window.location.pathname !== fullPath) {
       window.history.pushState({ route }, '', nextUrl);
     }
   }
@@ -353,7 +358,7 @@ function connectWs() {
   }
 
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const url = `${proto}//${window.location.host}/ws?room=${encodeURIComponent(room)}`;
+  const url = `${proto}//${window.location.host}${BASE}/ws?room=${encodeURIComponent(room)}`;
 
   if (wsAttempts === 0) {
     setStatus('connecting');
