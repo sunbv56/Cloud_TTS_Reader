@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#090c18" />
+    <title>altare-cosmos</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2356d8f2'/%3E%3Cstop offset='100%25' stop-color='%236d6cf0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='%23090c18'/%3E%3Ccircle cx='16' cy='16' r='5' fill='url(%23g)'/%3E%3Cellipse cx='16' cy='16' rx='12' ry='5' transform='rotate(-24 16 16)' fill='none' stroke='%2356d8f2' stroke-width='1.8' stroke-opacity='.85'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/router.js"></script>
+  </head>
+  <body>
+    <main id="stage" class="stage" aria-live="off"></main>
+
+    <header class="hud-brand glass-surface" aria-label="Trạng thái kết nối">
+      <a href="/galaxy" class="brand-link" data-nav="/galaxy">
+        <span class="brand-orb" aria-hidden="true"></span>
+        <span class="brand-name">altare-cosmos</span>
+      </a>
+      <span class="brand-sep" aria-hidden="true"></span>
+      <span
+        id="conn-status"
+        class="status-pill"
+        data-state="connecting"
+        role="status"
+        aria-live="polite"
+      >
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="conn-label" class="status-label">connecting</span>
+      </span>
+      <span
+        id="online-pill"
+        class="online-pill"
+        aria-label="Số người trực tuyến"
+      >
+        <span id="online-count" class="online-count">0</span>
+        <span class="online-unit">online</span>
+      </span>
+      <span id="fallback-badge" class="fallback-pill" hidden></span>
+    </header>
+
+    <div
+      id="toast-region"
+      class="toast-region"
+      role="region"
+      aria-label="Thông báo"
+      aria-live="polite"
+    ></div>
+
+    <nav class="hud-dock glass-surface" aria-label="Điều hướng chính">
+      <a
+        href="/galaxy"
+        class="dock-btn is-active"
+        data-nav="/galaxy"
+        data-route="/galaxy"
+        aria-current="page"
+      >
+        <svg
+          class="dock-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="8" cy="8" r="2.2" fill="currentColor" />
+          <ellipse
+            cx="8"
+            cy="8"
+            rx="6.2"
+            ry="2.6"
+            transform="rotate(-24 8 8)"
+            stroke="currentColor"
+            stroke-width="1.25"
+          />
+          <circle cx="13" cy="5.5" r="0.9" fill="currentColor" />
+        </svg>
+        <span class="dock-label">Vũ trụ 3D</span>
+      </a>
+
+      <a
+        href="/ink"
+        class="dock-btn"
+        data-nav="/ink"
+        data-route="/ink"
+      >
+        <svg
+          class="dock-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M8 2.2C6.4 4.7 4.2 7.1 4.2 9.5a3.8 3.8 0 0 0 7.6 0C11.8 7.1 9.6 4.7 8 2.2Z"
+            stroke="currentColor"
+            stroke-width="1.3"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M6.3 10.2c.3.9 1 1.5 1.9 1.6"
+            stroke="currentColor"
+            stroke-width="1.2"
+            stroke-linecap="round"
+          />
+        </svg>
+        <span class="dock-label">Thủy mặc</span>
+      </a>
+
+      <span class="dock-divider" aria-hidden="true"></span>
+
+      <button
+        type="button"
+        id="btn-fps"
+        class="dock-btn dock-chip"
+        aria-pressed="false"
+        title="Chuyển giới hạn khung hình 60 / 30 FPS"
+      >
+        <span id="fps-label">60</span>
+        <span class="dock-unit">FPS</span>
+      </button>
+
+      <button
+        type="button"
+        id="btn-eco"
+        class="dock-btn dock-chip"
+        aria-pressed="false"
+        title="Chế độ Eco giảm tải GPU"
+      >
+        <span class="dock-label-compact">Eco</span>
+      </button>
+
+      <button
+        type="button"
+        id="btn-test-beam"
+        class="dock-btn dock-chip dock-beam"
+        title="Bắn sự kiện cập nhật thử nghiệm"
+      >
+        <svg
+          class="dock-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M8 1.8v12.4M4.8 5 8 1.8 11.2 5"
+            stroke="currentColor"
+            stroke-width="1.35"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <circle cx="8" cy="11.5" r="1.4" fill="currentColor" />
+        </svg>
+        <span class="dock-label-beam">Test Beam</span>
+      </button>
+    </nav>
+  </body>
+</html>
