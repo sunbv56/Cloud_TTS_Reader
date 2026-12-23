@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v30-voice-select-mobile';
+const CACHE_NAME = 'cloud-tts-v31-voice-select-mobile';
 const ASSETS = [
     '/',
     '/static/index.html',
