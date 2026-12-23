@@ -460,7 +460,13 @@ def _split_piece_in_half(piece: str) -> tuple[str, str] | None:
 
 
 def _encode_piece_chunks(piece: str, encode_ids) -> list[list[int]]:
-    ids = encode_ids(piece, "vi")
+    try:
+        ids = encode_ids(piece, "vi")
+    except ValueError as exc:
+        if "too_few_phones" in str(exc):
+            logger.debug("[Bambu] Skipping too_few_phones piece: %r", piece)
+            return []
+        raise
     if not ids:
         return []
     if len(ids) <= BAMBU_PLBERT_TOKEN_LIMIT:
