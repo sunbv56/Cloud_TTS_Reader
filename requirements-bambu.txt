@@ -2,4 +2,5 @@ onnxruntime
 sea-g2p
 num2words
 huggingface_hub
+filelock
 soundfile
