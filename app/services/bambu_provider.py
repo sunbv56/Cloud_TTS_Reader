@@ -8,6 +8,7 @@ deployment keeps its low startup footprint when BAMBU_ENABLED is off.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import io
 import logging
@@ -100,19 +101,31 @@ BAMBU_VOICES: list[dict[str, str]] = [
         "gender": "male",
         "accent": "south",
     },
+    {
+        "id": "bambu:vi_thanhoa_v2",
+        "voice_key": "vi_thanhoa_v2",
+        "label": "Thần Hỏa v2 (Nam - Bắc)",
+        "gender": "male",
+        "accent": "north",
+        "synth_model": "bambu_synth_thanhoa_v2.onnx",
+    },
 ]
 
 _VOICE_BY_ID: dict[str, dict[str, str]] = {v["id"]: v for v in BAMBU_VOICES}
 _RATE_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*%?\s*$")
 
 _init_lock = threading.Lock()
-_bambu_instance = None
+_bambu_base = None
 _split_sentences_fn = None
 _encode_ids_fn = None
 _loaded_model_dir: str | None = None
+_loaded_bert_fp: str | None = None
+
+_synth_lock = threading.Lock()
+_synth_cache: dict[tuple[str, str], tuple[str, object]] = {}
 
 _voice_lock = threading.Lock()
-_voice_cache: dict[tuple[str, str], object] = {}
+_voice_cache: dict[tuple[str, str], tuple[str, object]] = {}
 
 _cache_prune_lock = threading.Lock()
 
@@ -147,16 +160,40 @@ def _has_required_model_files(model_dir: str) -> bool:
     )
 
 
+def _file_fingerprint(path: str) -> str:
+    try:
+        st = os.stat(path)
+        return f"{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        return ""
+
+
 def is_bambu_ready() -> bool:
     if not is_bambu_enabled() or not config.BAMBU_MODEL_DIR:
         return False
-    if _bambu_instance is not None and _loaded_model_dir == config.BAMBU_MODEL_DIR:
+    if _bambu_base is not None and _loaded_model_dir == config.BAMBU_MODEL_DIR:
         return True
     return _has_required_model_files(config.BAMBU_MODEL_DIR)
 
 
+def _has_voice_assets(model_dir: str, voice_entry: dict[str, str]) -> bool:
+    synth_model = voice_entry.get("synth_model")
+    if not synth_model:
+        return True
+    if not model_dir:
+        return False
+    return os.path.isfile(os.path.join(model_dir, "voices", f"{voice_entry['voice_key']}.npy")) and os.path.isfile(
+        os.path.join(model_dir, "onnx", synth_model)
+    )
+
+
 def get_bambu_voices() -> list[dict]:
-    return [dict(v) for v in BAMBU_VOICES]
+    model_dir = config.BAMBU_MODEL_DIR
+    return [
+        {k: val for k, val in v.items() if k != "synth_model"}
+        for v in BAMBU_VOICES
+        if _has_voice_assets(model_dir, v)
+    ]
 
 
 def parse_rate_to_speed(rate: str) -> float:
@@ -201,21 +238,23 @@ def _require_bambu_config() -> str:
 
 
 def _ensure_bambu_loaded():
-    global _bambu_instance, _split_sentences_fn, _encode_ids_fn, _loaded_model_dir
+    global _bambu_base, _split_sentences_fn, _encode_ids_fn, _loaded_model_dir, _loaded_bert_fp
 
     model_dir = _require_bambu_config()
+    onnx_dir = os.path.join(model_dir, "onnx")
+    bert_path = os.path.join(onnx_dir, "bambu_bert.onnx")
+    bert_fp = _file_fingerprint(bert_path)
+
     with _init_lock:
         if (
-            _bambu_instance is not None
+            _bambu_base is not None
             and _split_sentences_fn is not None
             and _encode_ids_fn is not None
             and _loaded_model_dir == model_dir
+            and _loaded_bert_fp == bert_fp
         ):
-            return _bambu_instance, _split_sentences_fn, _encode_ids_fn
+            return _bambu_base, _split_sentences_fn, _encode_ids_fn
 
-        onnx_dir = os.path.join(model_dir, "onnx")
-        bert_path = os.path.join(onnx_dir, "bambu_bert.onnx")
-        synth_path = os.path.join(onnx_dir, "bambu_synth.onnx")
         code_dir = os.path.join(model_dir, "code")
         code_src_dir = os.path.join(code_dir, "src")
 
@@ -248,31 +287,73 @@ def _ensure_bambu_loaded():
             if path not in sys.path:
                 sys.path.insert(0, path)
 
+        import numpy as np
+        import onnxruntime as ort
         from bambu_onnx import Bambu
         from may_kokoro.tokens import encode_ids
         from text_tools import split_sentences
 
+        # Load only PL-BERT here so custom voices do not pay RAM for unused bambu_synth.onnx.
+        so = ort.SessionOptions()
         threads = max(1, int(config.BAMBU_NUM_THREADS))
-        _bambu_instance = Bambu(onnx_dir, threads=threads)
+        so.intra_op_num_threads = threads
+        base = object.__new__(Bambu)
+        base.bert = ort.InferenceSession(bert_path, so, providers=["CPUExecutionProvider"])
+        base.den = None
+        base._den = lambda: None
+        base.syn = None
+        base.dt = np.float32
+
+        if _loaded_model_dir != model_dir:
+            with _synth_lock:
+                _synth_cache.clear()
+            with _voice_lock:
+                _voice_cache.clear()
+
+        _bambu_base = base
         _split_sentences_fn = split_sentences
         _encode_ids_fn = encode_ids
         _loaded_model_dir = model_dir
-        return _bambu_instance, _split_sentences_fn, _encode_ids_fn
+        _loaded_bert_fp = _file_fingerprint(bert_path)
+        return _bambu_base, _split_sentences_fn, _encode_ids_fn
+
+
+def _get_tts_for_voice(base_tts, model_dir: str, voice_entry: dict[str, str]):
+    synth_model = voice_entry.get("synth_model") or "bambu_synth.onnx"
+    synth_path = os.path.join(model_dir, "onnx", synth_model)
+    synth_fp = _file_fingerprint(synth_path)
+    cache_key = (model_dir, synth_model)
+    with _synth_lock:
+        cached = _synth_cache.get(cache_key)
+        if cached is not None and cached[0] == synth_fp and cached[1].bert is base_tts.bert:
+            return cached[1]
+        if not os.path.isfile(synth_path):
+            raise RuntimeError(f"Bambu synth model not found: {synth_path}")
+        import onnxruntime as ort
+
+        so = ort.SessionOptions()
+        threads = max(1, int(config.BAMBU_NUM_THREADS))
+        so.intra_op_num_threads = threads
+        voice_tts = copy.copy(base_tts)
+        voice_tts.syn = ort.InferenceSession(synth_path, so, providers=["CPUExecutionProvider"])
+        _synth_cache[cache_key] = (synth_fp, voice_tts)
+        return voice_tts
 
 
 def _get_voice_embedding(model_dir: str, voice_key: str):
+    voice_path = os.path.join(model_dir, "voices", f"{voice_key}.npy")
+    voice_fp = _file_fingerprint(voice_path)
     cache_key = (model_dir, voice_key)
     with _voice_lock:
         cached = _voice_cache.get(cache_key)
-        if cached is not None:
-            return cached
+        if cached is not None and cached[0] == voice_fp:
+            return cached[1]
         import numpy as np
 
-        voice_path = os.path.join(model_dir, "voices", f"{voice_key}.npy")
         if not os.path.isfile(voice_path):
             raise RuntimeError(f"Bambu voice file not found: {voice_path}")
         vec = np.load(voice_path)
-        _voice_cache[cache_key] = vec
+        _voice_cache[cache_key] = (voice_fp, vec)
         return vec
 
 
@@ -344,8 +425,20 @@ def _synthesize_piece_sync(
     return buf.getvalue()
 
 
-def _cache_path_for(cache_dir: str, voice_id: str, speed: float, piece_text: str) -> str:
-    digest = hashlib.sha256(f"{voice_id}|{speed:.2f}|mp3|{piece_text}".encode("utf-8")).hexdigest()
+def _voice_asset_tag(model_dir: str, voice_entry: dict[str, str]) -> str:
+    synth_model = voice_entry.get("synth_model")
+    if not synth_model:
+        return ""
+    synth_fp = _file_fingerprint(os.path.join(model_dir, "onnx", synth_model))
+    voice_fp = _file_fingerprint(os.path.join(model_dir, "voices", f"{voice_entry['voice_key']}.npy"))
+    return f"{synth_fp}|{voice_fp}"
+
+
+def _cache_path_for(cache_dir: str, voice_id: str, speed: float, piece_text: str, asset_tag: str = "") -> str:
+    key = f"{voice_id}|{speed:.2f}|mp3|{piece_text}"
+    if asset_tag:
+        key = f"{key}|{asset_tag}"
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     return os.path.join(cache_dir, digest[:2], f"{digest}.mp3")
 
 
@@ -424,7 +517,8 @@ async def _synthesize_piece_bytes(
     speed: float,
 ) -> bytes:
     cache_dir = config.BAMBU_CACHE_DIR
-    cache_path = _cache_path_for(cache_dir, voice_entry["id"], speed, piece_text) if cache_dir else None
+    asset_tag = _voice_asset_tag(model_dir, voice_entry) if cache_dir else ""
+    cache_path = _cache_path_for(cache_dir, voice_entry["id"], speed, piece_text, asset_tag) if cache_dir else None
 
     if cache_path:
         cached = await asyncio.to_thread(_read_cache_hit, cache_path)
@@ -473,10 +567,11 @@ async def synthesize_bambu_pieces(
     speed = parse_rate_to_speed(rate)
 
     tts, split_sentences, encode_ids = await asyncio.to_thread(_ensure_bambu_loaded)
+    voice_tts = await asyncio.to_thread(_get_tts_for_voice, tts, model_dir, voice_entry)
     pieces = split_sentences(text, lang="vi", max_tokens=400)
     for piece_text in pieces:
         mp3_bytes = await _synthesize_piece_bytes(
-            tts, encode_ids, model_dir, voice_entry, piece_text, speed
+            voice_tts, encode_ids, model_dir, voice_entry, piece_text, speed
         )
         if mp3_bytes:
             yield [{"type": "audio", "data": mp3_bytes, "engine": "bambu"}]
