@@ -10105,7 +10105,15 @@ async function loadAvailableVoices() {
             return;
         }
 
-        const desiredVoice = STATE.settings.voice || voiceSelect.value;
+        let hasSavedVoice = false;
+        try {
+            const rawLocal = localStorage.getItem(LOCAL_SETTINGS_KEY);
+            hasSavedVoice = Boolean(rawLocal && JSON.parse(rawLocal)?.voice);
+        } catch (_) {}
+        const serverDefaultVoice = typeof data?.default_voice === 'string' ? data.default_voice.trim() : '';
+        const desiredVoice = (!hasSavedVoice && serverDefaultVoice)
+            ? serverDefaultVoice
+            : (STATE.settings.voice || voiceSelect.value);
         const existingEdgeGroup = voiceSelect.querySelector('optgroup');
         const edgeOptions = existingEdgeGroup
             ? [...existingEdgeGroup.querySelectorAll('option')]
@@ -10119,6 +10127,7 @@ async function loadAvailableVoices() {
 
         const hasDesired = [...voiceSelect.options].some(opt => opt.value === desiredVoice);
         if (hasDesired) {
+            STATE.settings.voice = desiredVoice;
             voiceSelect.value = desiredVoice;
             window.ConsolePlayer?.syncMirrors?.();
         } else {

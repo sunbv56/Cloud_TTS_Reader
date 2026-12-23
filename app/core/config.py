@@ -72,6 +72,7 @@ BAMBU_CACHE_MAX_BYTES = int(os.getenv("BAMBU_CACHE_MAX_BYTES", str(3 * 1024 * 10
 BAMBU_NUM_THREADS = max(1, int(os.getenv("BAMBU_NUM_THREADS", "1")))
 BAMBU_MAX_CONCURRENCY = max(1, int(os.getenv("BAMBU_MAX_CONCURRENCY", "1")))
 BAMBU_AUTO_DOWNLOAD = os.getenv("BAMBU_AUTO_DOWNLOAD", "1").strip().lower() in ("1", "true", "yes")
+DEFAULT_TTS_VOICE = os.getenv("DEFAULT_TTS_VOICE", "vi-VN-HoaiMyNeural").strip() or "vi-VN-HoaiMyNeural"
 MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", str(150 * 1024)))
 
 # Segmentation settings

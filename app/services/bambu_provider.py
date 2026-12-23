@@ -111,6 +111,15 @@ BAMBU_VOICES: list[dict[str, str]] = [
         "synth_model": "bambu_synth_thanhoa_v2.onnx",
         "hf_repo": "sunbv56/bambu-thanhoa-v2",
     },
+    {
+        "id": "bambu:vi_thanhoa_v3",
+        "voice_key": "vi_thanhoa_v3",
+        "label": "Thần Hỏa v3 (Nam - Bắc)",
+        "gender": "male",
+        "accent": "north",
+        "synth_model": "bambu_synth_thanhoa_v3.onnx",
+        "hf_repo": "sunbv56/bambu-thanhoa-v3",
+    },
 ]
 
 _VOICE_BY_ID: dict[str, dict[str, str]] = {v["id"]: v for v in BAMBU_VOICES}
