@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v31-voice-select-mobile';
+const CACHE_NAME = 'cloud-tts-v32-thanhoa-v3-default';
 const ASSETS = [
     '/',
     '/static/index.html',
