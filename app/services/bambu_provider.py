@@ -108,6 +108,7 @@ BAMBU_VOICES: list[dict[str, str]] = [
         "gender": "male",
         "accent": "north",
         "synth_model": "bambu_synth_thanhoa_v2.onnx",
+        "hf_repo": "sunbv56/bambu-thanhoa-v2",
     },
 ]
 
@@ -126,6 +127,10 @@ _synth_cache: dict[tuple[str, str], tuple[str, object]] = {}
 
 _voice_lock = threading.Lock()
 _voice_cache: dict[tuple[str, str], tuple[str, object]] = {}
+
+_custom_dl_lock = threading.Lock()
+_custom_dl_started: set[tuple[str, str]] = set()
+_INTERNAL_VOICE_KEYS = frozenset({"synth_model", "hf_repo"})
 
 _cache_prune_lock = threading.Lock()
 
@@ -187,13 +192,60 @@ def _has_voice_assets(model_dir: str, voice_entry: dict[str, str]) -> bool:
     )
 
 
+def _ensure_custom_voice_downloaded(model_dir: str, voice_entry: dict[str, str]) -> None:
+    hf_repo = voice_entry.get("hf_repo")
+    synth_model = voice_entry.get("synth_model")
+    if not hf_repo or not synth_model or not model_dir or not config.BAMBU_AUTO_DOWNLOAD:
+        return
+    if _has_voice_assets(model_dir, voice_entry):
+        return
+    os.makedirs(model_dir, exist_ok=True)
+    from filelock import FileLock
+    from huggingface_hub import snapshot_download
+
+    voice_key = voice_entry["voice_key"]
+    lock_path = os.path.join(model_dir, f".bambu_{voice_key}_download.lock")
+    with FileLock(lock_path):
+        if _has_voice_assets(model_dir, voice_entry):
+            return
+        logger.info("[Bambu] Downloading custom voice %s from %s into %s", voice_key, hf_repo, model_dir)
+        snapshot_download(
+            repo_id=hf_repo,
+            local_dir=model_dir,
+            allow_patterns=[f"onnx/{synth_model}", f"voices/{voice_key}.npy"],
+        )
+        logger.info("[Bambu] Finished downloading custom voice %s", voice_key)
+
+
+def _start_custom_voice_download(model_dir: str, voice_entry: dict[str, str]) -> None:
+    if not model_dir or not config.BAMBU_AUTO_DOWNLOAD or not voice_entry.get("hf_repo"):
+        return
+    key = (model_dir, voice_entry["id"])
+    with _custom_dl_lock:
+        if key in _custom_dl_started:
+            return
+        _custom_dl_started.add(key)
+
+    def _run():
+        try:
+            _ensure_custom_voice_downloaded(model_dir, voice_entry)
+        except Exception as exc:
+            logger.warning("[Bambu] Background download failed for %s: %s", voice_entry["id"], exc)
+            with _custom_dl_lock:
+                _custom_dl_started.discard(key)
+
+    threading.Thread(target=_run, name=f"bambu-dl-{voice_entry['voice_key']}", daemon=True).start()
+
+
 def get_bambu_voices() -> list[dict]:
     model_dir = config.BAMBU_MODEL_DIR
-    return [
-        {k: val for k, val in v.items() if k != "synth_model"}
-        for v in BAMBU_VOICES
-        if _has_voice_assets(model_dir, v)
-    ]
+    result = []
+    for v in BAMBU_VOICES:
+        if _has_voice_assets(model_dir, v):
+            result.append({k: val for k, val in v.items() if k not in _INTERNAL_VOICE_KEYS})
+        elif is_bambu_enabled() and model_dir and v.get("hf_repo") and config.BAMBU_AUTO_DOWNLOAD:
+            _start_custom_voice_download(model_dir, v)
+    return result
 
 
 def parse_rate_to_speed(rate: str) -> float:
@@ -320,6 +372,8 @@ def _ensure_bambu_loaded():
 
 def _get_tts_for_voice(base_tts, model_dir: str, voice_entry: dict[str, str]):
     synth_model = voice_entry.get("synth_model") or "bambu_synth.onnx"
+    if voice_entry.get("hf_repo") and not _has_voice_assets(model_dir, voice_entry):
+        _ensure_custom_voice_downloaded(model_dir, voice_entry)
     synth_path = os.path.join(model_dir, "onnx", synth_model)
     synth_fp = _file_fingerprint(synth_path)
     cache_key = (model_dir, synth_model)
