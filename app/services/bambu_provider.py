@@ -17,6 +17,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import AsyncGenerator
 from weakref import WeakKeyDictionary
@@ -129,7 +130,9 @@ _voice_lock = threading.Lock()
 _voice_cache: dict[tuple[str, str], tuple[str, object]] = {}
 
 _custom_dl_lock = threading.Lock()
-_custom_dl_started: set[tuple[str, str]] = set()
+_custom_dl_inflight: set[tuple[str, str]] = set()
+_custom_dl_retry_after: dict[tuple[str, str], float] = {}
+_CUSTOM_DL_RETRY_COOLDOWN_SEC = 120.0
 _INTERNAL_VOICE_KEYS = frozenset({"synth_model", "hf_repo"})
 
 _cache_prune_lock = threading.Lock()
@@ -181,15 +184,22 @@ def is_bambu_ready() -> bool:
     return _has_required_model_files(config.BAMBU_MODEL_DIR)
 
 
+def _is_nonempty_file(path: str) -> bool:
+    try:
+        return os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
 def _has_voice_assets(model_dir: str, voice_entry: dict[str, str]) -> bool:
     synth_model = voice_entry.get("synth_model")
     if not synth_model:
         return True
     if not model_dir:
         return False
-    return os.path.isfile(os.path.join(model_dir, "voices", f"{voice_entry['voice_key']}.npy")) and os.path.isfile(
-        os.path.join(model_dir, "onnx", synth_model)
-    )
+    voice_path = os.path.join(model_dir, "voices", f"{voice_entry['voice_key']}.npy")
+    synth_path = os.path.join(model_dir, "onnx", synth_model)
+    return _is_nonempty_file(voice_path) and _is_nonempty_file(synth_path)
 
 
 def _ensure_custom_voice_downloaded(model_dir: str, voice_entry: dict[str, str]) -> None:
@@ -214,6 +224,10 @@ def _ensure_custom_voice_downloaded(model_dir: str, voice_entry: dict[str, str])
             local_dir=model_dir,
             allow_patterns=[f"onnx/{synth_model}", f"voices/{voice_key}.npy"],
         )
+        if not _has_voice_assets(model_dir, voice_entry):
+            raise RuntimeError(
+                f"Downloaded {hf_repo} but required files missing for voice {voice_key}"
+            )
         logger.info("[Bambu] Finished downloading custom voice %s", voice_key)
 
 
@@ -221,18 +235,28 @@ def _start_custom_voice_download(model_dir: str, voice_entry: dict[str, str]) ->
     if not model_dir or not config.BAMBU_AUTO_DOWNLOAD or not voice_entry.get("hf_repo"):
         return
     key = (model_dir, voice_entry["id"])
+    now = time.monotonic()
     with _custom_dl_lock:
-        if key in _custom_dl_started:
+        if key in _custom_dl_inflight:
             return
-        _custom_dl_started.add(key)
+        if now < _custom_dl_retry_after.get(key, 0.0):
+            return
+        _custom_dl_inflight.add(key)
 
     def _run():
+        failed = False
         try:
             _ensure_custom_voice_downloaded(model_dir, voice_entry)
         except Exception as exc:
+            failed = True
             logger.warning("[Bambu] Background download failed for %s: %s", voice_entry["id"], exc)
+        finally:
             with _custom_dl_lock:
-                _custom_dl_started.discard(key)
+                _custom_dl_inflight.discard(key)
+                if failed:
+                    _custom_dl_retry_after[key] = time.monotonic() + _CUSTOM_DL_RETRY_COOLDOWN_SEC
+                else:
+                    _custom_dl_retry_after.pop(key, None)
 
     threading.Thread(target=_run, name=f"bambu-dl-{voice_entry['voice_key']}", daemon=True).start()
 
