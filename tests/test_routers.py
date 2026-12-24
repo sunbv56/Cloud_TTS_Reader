@@ -1090,3 +1090,15 @@ def test_two_same_title_uploads_in_one_second_get_different_story_ids(book_env, 
         ids.append(response.json()["storyId"])
     assert ids[0] != ids[1]
     assert all(story_id.startswith("cung-ten_") for story_id in ids)
+
+
+def test_legacy_book_without_a_story_doc_still_reports_404_after_a_failed_write(book_env, toc_client):
+    import asyncio
+    from app.services import book_service
+
+    book_env.put("users/u1/files/legacy.txt", _book_master(3))
+    book_env.fail("users/u1/files/legacy.txt")
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.delete_book_chapters("u1", "legacy", "legacy.txt", [0]))
+    response = toc_client.get("/api/stories/u1/legacy/toc")
+    assert response.status_code == 404

@@ -124,21 +124,27 @@ async def _read_story_meta(user_id: str, book_id: str, request_id: Optional[str]
     return (doc.to_dict() or {}) if doc.exists else {}
 
 
+async def _patch_story(user_id: str, book_id: str, fields: dict, request_id: Optional[str] = None) -> None:
+    """Merge fields into an existing story doc; a book without one must not gain one from a failed write."""
+    ref = _story_ref(user_id, book_id)
+    doc = await _run_firestore("read_story_for_patch", ref.get, request_id=request_id)
+    if doc.exists:
+        await _run_firestore("patch_story", ref.set, fields, merge=True, request_id=request_id)
+
+
 async def _set_dirty(
     user_id: str, book_id: str, op: str, total: Optional[int] = None,
     digest: Optional[str] = None, request_id: Optional[str] = None,
 ) -> None:
     """Mark the book unfinished before its master moves; a failed write leaves this for the next mutation to repair."""
-    await _run_firestore(
-        "mark_book_dirty", _story_ref(user_id, book_id).set,
-        {"dirtyOp": op, "dirtyTotal": total, "dirtyDigest": digest}, merge=True, request_id=request_id,
+    await _patch_story(
+        user_id, book_id, {"dirtyOp": op, "dirtyTotal": total, "dirtyDigest": digest}, request_id
     )
 
 
 async def _clear_dirty(user_id: str, book_id: str, request_id: Optional[str] = None) -> None:
-    await _run_firestore(
-        "clear_book_dirty", _story_ref(user_id, book_id).set,
-        {"dirtyOp": None, "dirtyTotal": None, "dirtyDigest": None}, merge=True, request_id=request_id,
+    await _patch_story(
+        user_id, book_id, {"dirtyOp": None, "dirtyTotal": None, "dirtyDigest": None}, request_id
     )
 
 
