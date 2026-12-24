@@ -1,0 +1,209 @@
+/* Hallmark · component: search sheet · genre: modern-minimal · theme: project tokens (console.css)
+ * states: default · hover · focus · active · disabled · loading · error · success
+ * pre-emit critique: P4 H4 E4 S4 R5 V4
+ */
+@layer components {
+    .book-search {
+        position: fixed;
+        inset: 0;
+        z-index: var(--z-modal);
+        display: flex;
+        flex-direction: column;
+        padding-top: env(safe-area-inset-top);
+        background: var(--color-paper);
+        color: var(--color-text);
+        overflow-x: clip;
+        animation: cc-rise var(--dur) var(--ease-out);
+    }
+    .book-search[hidden] { display: none; }
+    .book-search:focus { outline: none; }
+
+    .book-search__head {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-height: calc(var(--header-h) + var(--space-1));
+        padding: var(--space-1) var(--space-3);
+        border-bottom: 1px solid var(--color-line);
+        background: var(--color-surface);
+    }
+    .book-search__title { margin: 0; font: 600 var(--text-lg)/1.25 var(--font-ui); letter-spacing: -0.01em; }
+    .book-search__x { display: none; }
+
+    .book-search__form {
+        flex: none;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: var(--space-2);
+        padding: var(--space-3) var(--space-4);
+        border-bottom: 1px solid var(--color-line);
+    }
+    .book-search__form .search-field:has([aria-invalid="true"]) { border-color: var(--color-danger); }
+    .book-search__form .search-field__clear { width: var(--tap); height: var(--tap); margin-right: calc(-1 * var(--space-1)); }
+    .book-search__invalid { grid-column: 1 / -1; margin: 0; font: 500 var(--text-sm)/1.4 var(--font-ui); color: var(--color-danger); }
+    .book-search__scope { grid-column: 1 / -1; }
+    .book-search__invalid[hidden],
+    .book-search__scope[hidden] { display: none; }
+    .book-search__scope > button { min-height: var(--tap); }
+
+    .book-search__body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 0 var(--space-4) calc(var(--space-6) + env(safe-area-inset-bottom));
+    }
+    .book-search__status {
+        margin: 0;
+        padding: var(--space-3) 0 var(--space-1);
+        font: 500 var(--text-sm)/1.4 var(--font-ui);
+        font-variant-numeric: tabular-nums;
+        color: var(--color-muted);
+        overflow-wrap: anywhere;
+    }
+    .book-search__status:empty { padding: 0; }
+
+    .book-search__notices { display: flex; flex-direction: column; }
+    .book-search__notice {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        min-height: var(--tap);
+        padding: var(--space-2) 0;
+        border-bottom: 1px solid var(--color-line);
+        color: var(--color-muted);
+    }
+    .book-search__notice p { flex: 1; min-width: 0; margin: 0; font: 400 var(--text-sm)/1.45 var(--font-ui); color: var(--color-text); overflow-wrap: anywhere; }
+    .book-search__notice .btn { flex: none; font-variant-numeric: tabular-nums; }
+
+    .book-search__book + .book-search__book { margin-top: var(--space-5); }
+    .book-search__book-title {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        margin: 0 calc(-1 * var(--space-4));
+        padding: var(--space-3) var(--space-4) var(--space-2);
+        border-bottom: 1px solid var(--color-line);
+        background: var(--color-paper);
+        font: 600 var(--text-base)/1.35 var(--font-ui);
+        overflow-wrap: anywhere;
+    }
+    .book-search__chapter {
+        display: flex;
+        align-items: baseline;
+        gap: var(--space-2);
+        margin: 0;
+        padding: var(--space-3) 0 var(--space-1);
+        font: 600 var(--text-sm)/1.4 var(--font-ui);
+        color: var(--color-muted);
+    }
+    .book-search__chapter > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+    .book-search__chapter-num { flex: none; font: 500 var(--text-xs)/1.4 var(--font-mono); }
+    .book-search__hits { margin: 0; padding: 0; list-style: none; }
+    .book-search__hit {
+        display: block;
+        width: calc(100% + 2 * var(--space-3));
+        min-height: var(--tap);
+        margin: 0 calc(-1 * var(--space-3));
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--color-text-reading);
+        font: 400 var(--text-lg)/1.55 var(--font-read);
+        text-align: left;
+        overflow-wrap: anywhere;
+        cursor: pointer;
+        transition: background-color var(--dur-fast) var(--ease-out);
+    }
+    @media (hover: hover) { .book-search__hit:hover { background: var(--color-surface); } }
+    .book-search__hit:active { background: var(--color-raised); }
+    .book-search__hit:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+    .book-search__hit mark {
+        padding: 1px 0;
+        border-radius: 2px;
+        background: var(--color-highlight);
+        color: var(--color-text);
+        font-weight: 600;
+        box-shadow: 0 0 0 2px var(--color-highlight);
+        -webkit-box-decoration-break: clone;
+        box-decoration-break: clone;
+    }
+
+    .book-search__hint,
+    .book-search__loading {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: var(--space-2);
+        padding: var(--space-5) 0;
+        color: var(--color-muted);
+        font: 400 var(--text-md)/1.5 var(--font-ui);
+    }
+    .book-search__hint p,
+    .book-search__loading p { margin: 0; max-width: 40ch; overflow-wrap: anywhere; }
+    .book-search__hint .book-search__hint-title { color: var(--color-text); font: 600 var(--text-lg)/1.35 var(--font-ui); }
+    .book-search__loading { padding-top: var(--space-2); }
+    .book-search__bar { position: relative; width: 100%; height: 3px; border-radius: var(--radius-pill); background: var(--color-line); overflow: hidden; }
+    .book-search__bar::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        width: 30%;
+        border-radius: inherit;
+        background: var(--color-accent);
+        animation: cc-indeterminate 1.4s var(--ease-in-out) infinite;
+    }
+
+    /* Entry points sit under each name filter and on the shelf head. */
+    .book-search-entry {
+        flex: none;
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        width: 100%;
+        min-height: var(--tap);
+        padding: 0 var(--space-3);
+        border-radius: var(--radius-sm);
+        color: var(--color-accent);
+        font: 600 var(--text-sm)/1.3 var(--font-ui);
+        text-align: left;
+        cursor: pointer;
+    }
+    @media (hover: hover) { .book-search-entry:hover { background: var(--color-surface); } }
+    .book-search-entry:active { transform: translateY(1px); }
+    .book-search-entry:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+    .book-search-entry[hidden],
+    .book-search-shelf[hidden] { display: none; }
+    #discovery-mode .book-search-shelf.shelf-add {
+        border-radius: var(--radius-md);
+        padding: 0 var(--space-3);
+        background: transparent;
+    }
+    @media (max-width: 639.98px) {
+        #discovery-mode .book-search-shelf.shelf-add { width: var(--tap); padding: 0; }
+        .book-search-shelf > span { display: none; }
+        :root[data-book-search-open] .toast-region { bottom: calc(env(safe-area-inset-bottom) + var(--space-2)); }
+    }
+
+    @media (min-width: 640px) {
+        .book-search {
+            left: auto;
+            width: min(480px, 100vw);
+            border-left: 1px solid var(--color-line);
+            box-shadow: var(--elev-3);
+            animation: cc-slide var(--dur-slow) var(--ease-out);
+        }
+        .book-search__back { display: none; }
+        .book-search__x { display: block; }
+    }
+    @media (min-width: 1024px) {
+        :root[data-book-search-open] .toast-region { right: calc(min(480px, 100vw) + var(--space-3)); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .book-search { animation: none; }
+        .book-search__bar::after { animation: none; width: 100%; opacity: .6; }
+        .book-search-entry:active { transform: none; }
+    }
+}
