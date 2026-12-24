@@ -4,9 +4,11 @@ import json
 import time
 import asyncio
 import hashlib
+import functools
 import tempfile
 import logging
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import List, Optional, Tuple
 from fastapi.responses import JSONResponse
 
@@ -19,16 +21,16 @@ from app.parsers.base import detect_text_encoding
 from app.parsers import (
     MissingSegmentError,
     UNTITLED_CHAPTER,
+    iter_chapters_from_file,
     parse_chapters_from_file,
     parse_chapters_from_text,
     split_text_into_chunks,
     partition_chapters,
-    build_chapters_summary,
     segment_blob_path,
     toc_blob_path,
     _should_segment_book,
     _build_segment_data,
-    reconstruct_text_from_segments,
+    segment_chapter_text,
     write_canonical_text,
     parse_chapter_at_index,
 )
@@ -113,9 +115,8 @@ def _upload_json_blob(blob, payload: list):
     blob.upload_from_string(serialized, content_type="application/json; charset=utf-8")
 
 
-def write_toc_cache(user_id: str, story_id: str, chapters: List[dict], counts: List[int]) -> None:
+def write_toc_cache(user_id: str, story_id: str, titles: List[str], counts: List[int]) -> None:
     """Rewrite toc.json after a chapter edit; /toc serves this file before metadata."""
-    titles = [chap.get("title") or f"Chương {idx + 1}" for idx, chap in enumerate(chapters)]
     blob = storage.bucket().blob(toc_blob_path(user_id, story_id))
     _upload_json_blob(blob, {"titles": titles, "counts": list(counts)})
 
@@ -206,14 +207,25 @@ async def persist_book_segments(
             f"upload_segment_{i}", _build_and_upload_segment, seg_blob, seg_chapters, request_id=request_id
         ))
 
+    await _save_segment_metadata(
+        user_id, story_id, title, len(chapters), chapter_counts, len(segments),
+        request_id=request_id, extra_metadata=extra_metadata,
+    )
+    return len(chapters), chapter_counts, len(segments)
+
+
+async def _save_segment_metadata(
+    user_id: str, story_id: str, title: str, total: int, counts: List[int], segments_count: int,
+    request_id: Optional[str] = None, extra_metadata: Optional[dict] = None,
+) -> None:
     story_metadata = {
         "id": story_id,
-        "totalChapters": len(chapters),
+        "totalChapters": total,
         "isSegmented": True,
         "segmentFormatVersion": SEGMENT_FORMAT_VERSION,
         "segmentSize": SEGMENT_CHAPTER_SIZE,
-        "segmentsCount": len(segments),
-        "chapterCounts": chapter_counts,
+        "segmentsCount": segments_count,
+        "chapterCounts": counts,
         "updatedAt": firestore.SERVER_TIMESTAMP,
         **(extra_metadata or {}),
     }
@@ -228,7 +240,175 @@ async def persist_book_segments(
         merge=True,
         request_id=request_id
     )
-    return len(chapters), chapter_counts, len(segments)
+
+
+SEGMENT_UPLOAD_CONCURRENCY = 4
+CHAPTER_SEPARATOR = "\n\n===\n\n"
+
+
+@dataclass
+class _StagedMaster:
+    path: str
+    titles: List[str]
+    counts: List[int]
+    old_total: int
+
+
+class _BookSession:
+    def __init__(self, blob, source: str, target: str):
+        self.blob, self.source, self.target = blob, source, target
+
+    def swap(self):
+        self.source, self.target = self.target, self.source
+
+
+def _stage_master(source_path: str, target_path: str, replace: dict, tail_for=None) -> _StagedMaster:
+    """Stream the old master into a new one, one chapter at a time; `replace` maps an old index to its replacement."""
+    titles: List[str] = []
+    counts: List[int] = []
+    old_total = 0
+    with open(target_path, "w", encoding="utf-8") as target:
+        def emit(chapter: dict):
+            content = (chapter.get("content") or "").strip()
+            if titles:
+                target.write(CHAPTER_SEPARATOR)
+            target.write(content)
+            titles.append(chapter.get("title", ""))
+            counts.append(len(split_text_into_chunks(content)))
+
+        for index, chapter in enumerate(iter_chapters_from_file(source_path)):
+            old_total = index + 1
+            for item in replace.get(index, (chapter,)):
+                emit(item)
+        for item in (tail_for(old_total) if tail_for else ()):
+            emit(item)
+    return _StagedMaster(target_path, titles, counts, old_total)
+
+
+async def _stage_master_async(source_path, target_path, request_id=None, replace=None, tail_for=None) -> _StagedMaster:
+    return await _run_blocking(
+        "stage_master", _stage_master, source_path, target_path, replace or {}, tail_for, request_id=request_id
+    )
+
+
+def _check_expected_total(expected_total: Optional[int], actual: int) -> None:
+    if expected_total is not None and expected_total != actual:
+        raise BookEditError("The chapter list changed. Reload the book and try again.", 409)
+
+
+def _equal_except(old: list, new: list, index: int) -> bool:
+    return old[:index] == new[:index] and old[index + 1:] == new[index + 1:]
+
+
+def _segments_to_write(
+    layout: Tuple[List[str], List[int]], titles: List[str], counts: List[int],
+    changed_from: int, edit_index: Optional[int],
+) -> Tuple[int, bool]:
+    """(first segment to rewrite, whether only that one segment changes). Earlier segments are reused only when
+    the stored titles and counts match the staged master for every chapter before them."""
+    old_titles, old_counts = layout
+    if edit_index is not None:
+        if (
+            len(old_titles) == len(titles)
+            and _equal_except(old_titles, titles, edit_index) and _equal_except(old_counts, counts, edit_index)
+        ):
+            return edit_index // SEGMENT_CHAPTER_SIZE, True
+        return 0, False
+    segments_count = (len(titles) + SEGMENT_CHAPTER_SIZE - 1) // SEGMENT_CHAPTER_SIZE
+    first = min(changed_from // SEGMENT_CHAPTER_SIZE, segments_count)
+    upto = first * SEGMENT_CHAPTER_SIZE
+    if upto <= min(len(old_titles), len(titles)) and old_titles[:upto] == titles[:upto] and old_counts[:upto] == counts[:upto]:
+        return first, False
+    return 0, False
+
+
+def _iter_segment_jobs(staged: _StagedMaster, make_blob, first: int, last: int):
+    """Yield (index, upload thunk) for segments first..last-1, reading the staged master once and holding one segment."""
+    batch, index, seen = [], 0, 0
+    for chapter in iter_chapters_from_file(staged.path):
+        seen += 1
+        batch.append(chapter)
+        if len(batch) == SEGMENT_CHAPTER_SIZE:
+            if first <= index < last:
+                yield _segment_job(index, batch, staged, make_blob)
+            batch, index = [], index + 1
+    if batch and first <= index < last:
+        yield _segment_job(index, batch, staged, make_blob)
+    if seen != len(staged.titles):
+        raise RuntimeError("Staged master changed before its segments were written")
+
+
+def _segment_job(index: int, chapters: List[dict], staged: _StagedMaster, make_blob):
+    base = index * SEGMENT_CHAPTER_SIZE
+    for offset, chapter in enumerate(chapters):
+        chapter["title"] = staged.titles[base + offset]
+    expected = staged.counts[base:base + len(chapters)]
+    return index, functools.partial(_write_segment_checked, make_blob(index), chapters, expected)
+
+
+def _write_segment_checked(blob, chapters: List[dict], expected: List[int]) -> None:
+    if _build_and_upload_segment(blob, chapters) != expected:
+        raise RuntimeError("Staged master changed before its segment was written")
+
+
+async def _upload_segment_jobs(jobs, request_id: Optional[str] = None, on_done=None) -> int:
+    """Run (index, thunk) segment writes SEGMENT_UPLOAD_CONCURRENCY at a time. A failure or cancellation stops new
+    jobs, and every started job finishes before this returns or raises."""
+    state = {"stop": False, "done": 0}
+    pull = asyncio.Lock()
+
+    async def worker():
+        while not state["stop"]:
+            try:
+                async with pull:
+                    if state["stop"]:
+                        return
+                    job = await _run_blocking("segment_job", next, jobs, None, request_id=request_id)
+                if job is None:
+                    return
+                index, thunk = job
+                await _run_storage(f"upload_segment_{index}", thunk, request_id=request_id)
+            except BaseException:
+                state["stop"] = True
+                raise
+            state["done"] += 1
+            if on_done:
+                on_done(state["done"])
+
+    tasks = [asyncio.ensure_future(worker()) for _ in range(SEGMENT_UPLOAD_CONCURRENCY)]
+    cancelled = False
+    try:
+        pending = set(tasks)
+        while pending:
+            try:
+                _, pending = await asyncio.wait(pending)
+            except asyncio.CancelledError:
+                cancelled = True
+                state["stop"] = True
+    finally:
+        close = getattr(jobs, "close", None)
+        if close:
+            close()
+    if cancelled:
+        raise asyncio.CancelledError()
+    for task in tasks:
+        if not task.cancelled() and task.exception() is not None:
+            raise task.exception()
+    return state["done"]
+
+
+async def _upload_segments(user_id, book_id, staged: _StagedMaster, first: int, last: int, request_id=None, on_progress=None):
+    bucket = storage.bucket()
+
+    def make_blob(index: int):
+        return bucket.blob(segment_blob_path(user_id, book_id, index, SEGMENT_FORMAT_VERSION))
+
+    total = last - first
+
+    def progress(done: int):
+        _report_progress(on_progress, 40 + int(done / max(1, total) * 12), f"Đang lưu phân đoạn {done}/{total}...")
+
+    await _upload_segment_jobs(_iter_segment_jobs(staged, make_blob, first, last), request_id, progress)
 
 
 async def _rewrite_book(
@@ -236,34 +416,55 @@ async def _rewrite_book(
     book_id: str,
     filename: str,
     blob,
-    tmp_path: str,
-    chapters: List[dict],
+    staged: _StagedMaster,
     request_id: Optional[str] = None,
+    *,
+    changed_from: int = 0,
+    edit_index: Optional[int] = None,
     on_progress=None,
     pending: tuple = ("rewrite", None, None, None),
     record_applied: Optional[str] = None,
 ) -> Tuple[List[int], int]:
-    """Replace master file, segments, metadata and TOC; returns (chapter counts, segments count)."""
-    await _set_dirty(user_id, book_id, *pending, request_id=request_id)
-    await _run_blocking("write_canonical_text", write_canonical_text, tmp_path, chapters, request_id=request_id)
+    """Commit a staged master: marker, master, changed segments, metadata and TOC. Returns (chapter counts, segments count)."""
+    total = len(staged.titles)
+    counts = staged.counts
+    titles = [title or f"Chương {index + 1}" for index, title in enumerate(staged.titles)]
+    segmented = _should_segment_book(total)
+    segments_count = (total + SEGMENT_CHAPTER_SIZE - 1) // SEGMENT_CHAPTER_SIZE if segmented else 0
+    first, single = 0, False
+    if segmented:
+        layout = await _read_segment_layout(user_id, book_id, request_id)
+        if layout is not None:
+            first, single = _segments_to_write(layout, titles, counts, changed_from, edit_index)
+
+    await _set_dirty(user_id, book_id, *(("edit", None, None, None) if single else pending), request_id=request_id)
     _report_progress(on_progress, 32, "Đang tải tệp gốc đã nối lên cloud...")
     await _run_storage(
-        "storage.upload_master", _upload_master, blob, tmp_path, user_id, filename, request_id=request_id
+        "storage.upload_master", _upload_master, blob, staged.path, user_id, filename, request_id=request_id
     )
-    if _should_segment_book(len(chapters)):
+    if segmented:
         _report_progress(on_progress, 40, "Đang lưu các phân đoạn truyện...")
-        _, chapter_counts, segments_count = await persist_book_segments(
-            user_id, book_id, filename.replace(".txt", ""), chapters, request_id=request_id
-        )
+        last = first + 1 if single else segments_count
+        await _upload_segments(user_id, book_id, staged, first, last, request_id, on_progress)
+        if single:
+            await _run_firestore(
+                "save_story_metadata",
+                _story_ref(user_id, book_id).set,
+                {"chapterCounts": counts, "updatedAt": firestore.SERVER_TIMESTAMP},
+                merge=True,
+                request_id=request_id,
+            )
+        else:
+            await _save_segment_metadata(
+                user_id, book_id, filename.replace(".txt", ""), total, counts, segments_count, request_id=request_id
+            )
     else:
-        chapters_summary = await _run_blocking(
-            "build_chapters_summary", build_chapters_summary, chapters, request_id=request_id
-        )
+        chapters_summary = [{"title": title, "count": count} for title, count in zip(staged.titles, counts)]
         await _run_firestore(
             "save_unsegmented_metadata",
             _story_ref(user_id, book_id).set,
             {
-                "totalChapters": len(chapters),
+                "totalChapters": total,
                 "chaptersSummary": chapters_summary,
                 "isSegmented": False,
                 "updatedAt": firestore.SERVER_TIMESTAMP,
@@ -271,14 +472,29 @@ async def _rewrite_book(
             merge=True,
             request_id=request_id,
         )
-        chapter_counts = [item["count"] for item in chapters_summary]
-        segments_count = 0
     _report_progress(on_progress, 52, "Đang cập nhật mục lục...")
     await _run_storage(
-        "storage.upload_toc", write_toc_cache, user_id, book_id, chapters, chapter_counts, request_id=request_id
+        "storage.upload_toc", write_toc_cache, user_id, book_id, titles, counts, request_id=request_id
     )
     await _clear_dirty(user_id, book_id, request_id, record_applied=record_applied)
-    return chapter_counts, segments_count
+    return counts, segments_count
+
+
+def _write_text_from_segments(user_id: str, book_id: str, segments_count: int, format_version: int, target_path: str) -> bool:
+    """Stream a master rebuilt from segments to disk one segment at a time; False when there is no chapter."""
+    bucket = storage.bucket()
+    written = 0
+    with open(target_path, "w", encoding="utf-8") as target:
+        for index in range(segments_count):
+            blob = bucket.blob(segment_blob_path(user_id, book_id, index, format_version))
+            if not blob.exists():
+                raise MissingSegmentError(f"Segment {index} is missing")
+            for chapter in json.loads(blob.download_as_text()):
+                if written:
+                    target.write(CHAPTER_SEPARATOR)
+                target.write(segment_chapter_text(chapter))
+                written += 1
+    return written > 0
 
 
 def _fetch_book_source(user_id: str, book_id: Optional[str], blob, target_path: str) -> bool:
@@ -292,14 +508,9 @@ def _fetch_book_source(user_id: str, book_id: Optional[str], blob, target_path: 
     meta = (doc.to_dict() or {}) if doc.exists else {}
     if not meta.get("isSegmented") or not meta.get("segmentsCount"):
         return False
-    text = reconstruct_text_from_segments(
-        user_id, book_id, meta["segmentsCount"], int(meta.get("segmentFormatVersion") or 0)
+    return _write_text_from_segments(
+        user_id, book_id, meta["segmentsCount"], int(meta.get("segmentFormatVersion") or 0), target_path
     )
-    if not text:
-        return False
-    with open(target_path, "w", encoding="utf-8") as target:
-        target.write(text)
-    return True
 
 
 async def _download_book_source(user_id, book_id, filename, tmp_path, request_id):
@@ -317,17 +528,16 @@ async def _download_book_source(user_id, book_id, filename, tmp_path, request_id
 
 @asynccontextmanager
 async def _edit_book(user_id: str, book_id: str, filename: str, request_id: Optional[str]):
-    async with book_lock(user_id, book_id), _book_rewrite_semaphore, _temp_text_file() as tmp_path:
-        blob = await _download_book_source(user_id, book_id, filename, tmp_path, request_id)
-        chapters = await _run_blocking(
-            "parse_existing_book", parse_chapters_from_file, tmp_path, request_id=request_id
-        )
-        # Positions are only meaningful against a book whose master, segments and TOC agree.
+    async with book_lock(user_id, book_id), _book_rewrite_semaphore, _temp_text_file() as source, _temp_text_file() as target:
+        blob = await _download_book_source(user_id, book_id, filename, source, request_id)
+        session = _BookSession(blob, source, target)
         meta = await _read_story_meta(user_id, book_id, request_id)
         if meta.get("dirtyOp"):
-            await _settle_pending_append(user_id, book_id, meta, len(chapters), request_id)
-            await _rewrite_book(user_id, book_id, filename, blob, tmp_path, chapters, request_id)
-        yield blob, tmp_path, chapters
+            repaired = await _stage_master_async(source, target, request_id)
+            await _settle_pending_append(user_id, book_id, meta, repaired.old_total, request_id)
+            await _rewrite_book(user_id, book_id, filename, blob, repaired, request_id)
+            session.swap()
+        yield session
 
 
 async def read_book_chapter(
@@ -370,72 +580,26 @@ async def _read_segment_layout(
     return titles, counts
 
 
-async def _try_update_segment(
-    user_id: str, book_id: str, filename: str, blob, tmp_path: str,
-    chapters: List[dict], chapter_index: int, request_id: Optional[str] = None,
-) -> bool:
-    """Save one edited chapter by rewriting only its segment; False means nothing was written."""
-    layout = await _read_segment_layout(user_id, book_id, request_id)
-    if layout is None:
-        return False
-    old_titles, old_counts = layout
-    segment_index = chapter_index // SEGMENT_CHAPTER_SIZE
-    start = segment_index * SEGMENT_CHAPTER_SIZE
-    segment, segment_counts = await _run_blocking(
-        "build_segment", _build_segment_data, chapters[start:start + SEGMENT_CHAPTER_SIZE], request_id=request_id
-    )
-    titles = [chapter["title"] for chapter in chapters]
-    counts = old_counts[:start] + segment_counts + old_counts[start + SEGMENT_CHAPTER_SIZE:]
-
-    def others(values):
-        return values[:chapter_index] + values[chapter_index + 1:]
-
-    if len(titles) != len(old_titles) or others(titles) != others(old_titles) or others(counts) != others(old_counts):
-        return False
-
-    await _set_dirty(user_id, book_id, "edit", request_id=request_id)
-    await _run_blocking("write_canonical_text", write_canonical_text, tmp_path, chapters, request_id=request_id)
-    await _run_storage(
-        "storage.upload_master", _upload_master, blob, tmp_path, user_id, filename, request_id=request_id
-    )
-    segment_blob = storage.bucket().blob(
-        segment_blob_path(user_id, book_id, segment_index, SEGMENT_FORMAT_VERSION)
-    )
-    await _run_storage(
-        f"upload_segment_{segment_index}", _upload_json_blob, segment_blob, segment, request_id=request_id
-    )
-    await _run_firestore(
-        "save_story_metadata",
-        _story_ref(user_id, book_id).set,
-        {"chapterCounts": counts, "updatedAt": firestore.SERVER_TIMESTAMP},
-        merge=True,
-        request_id=request_id,
-    )
-    await _run_storage(
-        "storage.upload_toc", write_toc_cache, user_id, book_id, chapters, counts, request_id=request_id
-    )
-    await _clear_dirty(user_id, book_id, request_id)
-    return True
-
-
 async def update_book_chapter(
     user_id: str, book_id: str, filename: str, chapter_index: int, new_content: str,
     request_id: Optional[str] = None, expected_total: Optional[int] = None,
 ) -> dict:
-    async with _edit_book(user_id, book_id, filename, request_id) as (blob, tmp_path, chapters):
-        if expected_total is not None and expected_total != len(chapters):
-            raise BookEditError("The chapter list changed. Reload the book and try again.", 409)
-        if not 0 <= chapter_index < len(chapters):
-            raise BookEditError("Chapter index out of range", 400)
+    async with _edit_book(user_id, book_id, filename, request_id) as session:
         # Content with a "===" line becomes several chapters, blank content none.
         replacement = await _run_blocking(
             "parse_edited_chapter", parse_chapters_from_text, new_content, request_id=request_id
         )
-        chapters[chapter_index:chapter_index + 1] = replacement
-        if len(replacement) != 1 or not await _try_update_segment(
-            user_id, book_id, filename, blob, tmp_path, chapters, chapter_index, request_id
-        ):
-            await _rewrite_book(user_id, book_id, filename, blob, tmp_path, chapters, request_id)
+        staged = await _stage_master_async(
+            session.source, session.target, request_id, replace={chapter_index: replacement}
+        )
+        _check_expected_total(expected_total, staged.old_total)
+        if not 0 <= chapter_index < staged.old_total:
+            raise BookEditError("Chapter index out of range", 400)
+        await _rewrite_book(
+            user_id, book_id, filename, session.blob, staged, request_id,
+            changed_from=chapter_index,
+            edit_index=chapter_index if len(replacement) == 1 else None,
+        )
 
     saved = replacement[0] if replacement else {"title": UNTITLED_CHAPTER, "content": ""}
     sentences = await _run_blocking(
@@ -449,16 +613,22 @@ async def delete_book_chapters(
     expected_total: Optional[int] = None,
 ) -> dict:
     removed = set(indices)
-    async with _edit_book(user_id, book_id, filename, request_id) as (blob, tmp_path, chapters):
+    async with _edit_book(user_id, book_id, filename, request_id) as session:
         # Indices are positions in the list the client saw; a retry after a slow delete must not hit other chapters.
-        if expected_total is not None and expected_total != len(chapters):
-            raise BookEditError("The chapter list changed. Reload the book and try again.", 409)
-        chapters = [chapter for index, chapter in enumerate(chapters) if index not in removed]
-        counts, _ = await _rewrite_book(user_id, book_id, filename, blob, tmp_path, chapters, request_id)
+        staged = await _stage_master_async(
+            session.source, session.target, request_id, replace={index: () for index in removed}
+        )
+        _check_expected_total(expected_total, staged.old_total)
+        first_removed = min(
+            (index for index in removed if 0 <= index < staged.old_total), default=staged.old_total
+        )
+        counts, _ = await _rewrite_book(
+            user_id, book_id, filename, session.blob, staged, request_id, changed_from=first_removed
+        )
     return {
         "title": filename.replace(".txt", ""),
         "chapters": [
-            {"title": chapter["title"], "count": count} for chapter, count in zip(chapters, counts)
+            {"title": title, "count": count} for title, count in zip(staged.titles, counts)
         ],
     }
 
@@ -592,22 +762,23 @@ async def _try_append_segmented_chapters(
     )
     segments_to_upload = list(enumerate(partition_chapters(carry_items + new_items), first_seg_index))
     total_uploads = len(segments_to_upload)
-    completed_uploads = 0
-
-    async def _upload_one(idx: int, items: list):
-        nonlocal completed_uploads
-        seg_blob = bucket.blob(segment_blob_path(user_id, book_id, idx, SEGMENT_FORMAT_VERSION))
-        await _run_storage(f"upload_segment_{idx}", _upload_json_blob, seg_blob, items, request_id=request_id)
-        completed_uploads += 1
-        pct = 35 + int((completed_uploads / max(1, total_uploads)) * 15)
-        _report_progress(on_progress, pct, f"Đang lưu phân đoạn {completed_uploads}/{total_uploads}...")
-
-    outcomes = await asyncio.gather(
-        *(_upload_one(idx, items) for idx, items in segments_to_upload), return_exceptions=True
+    jobs = iter(
+        (
+            idx,
+            functools.partial(
+                _upload_json_blob,
+                bucket.blob(segment_blob_path(user_id, book_id, idx, SEGMENT_FORMAT_VERSION)),
+                items,
+            ),
+        )
+        for idx, items in segments_to_upload
     )
-    for outcome in outcomes:
-        if isinstance(outcome, BaseException):
-            raise outcome
+    await _upload_segment_jobs(
+        jobs, request_id,
+        lambda done: _report_progress(
+            on_progress, 35 + int((done / max(1, total_uploads)) * 15), f"Đang lưu phân đoạn {done}/{total_uploads}..."
+        ),
+    )
 
     all_counts = existing_counts + new_counts
     all_titles = existing_titles + [item["title"] for item in new_items]
@@ -660,7 +831,7 @@ async def append_prepared_chapters(
 ) -> Tuple[Optional[dict], Optional[JSONResponse]]:
     """Append already-reviewed chapters and refresh storage metadata with minimal memory overhead."""
     blob = storage.bucket().blob(f"users/{user_id}/files/{filename}")
-    async with book_lock(user_id, book_id), _temp_text_file() as tmp_path:
+    async with book_lock(user_id, book_id), _temp_text_file() as tmp_path, _temp_text_file() as target_path:
         if not await _run_storage("storage.exists_master", blob.exists, request_id=request_id):
             return None, JSONResponse({"error": "File not found"}, status_code=404)
         meta = await _read_story_meta(user_id, book_id, request_id)
@@ -686,29 +857,30 @@ async def append_prepared_chapters(
         async with _book_rewrite_semaphore:
             _report_progress(on_progress, 24, "Đang tải tệp gốc để nối chương...")
             await _run_storage("storage.download_master", blob.download_to_filename, tmp_path, request_id=request_id)
-            chapters = await _run_blocking(
-                "parse_existing_book", parse_chapters_from_file, tmp_path, request_id=request_id
-            )
             digest = _additions_digest(additions)
-            await _settle_pending_append(user_id, book_id, meta, len(chapters), request_id)
-            # A failed attempt that reached the master has already appended these chapters; repair instead of repeating it.
-            already_appended = applied or (
-                meta.get("dirtyOp") == "append"
-                and meta.get("dirtyDigest") == digest
-                and meta.get("dirtyTotal") == len(chapters)
-            )
-            if not already_appended:
-                chapters.extend(additions)
+
+            def tail_for(existing_total: int):
+                # A failed attempt that reached the master has already appended these chapters; repair instead of repeating it.
+                already_appended = applied or (
+                    meta.get("dirtyOp") == "append"
+                    and meta.get("dirtyDigest") == digest
+                    and meta.get("dirtyTotal") == existing_total
+                )
+                return () if already_appended else additions
+
+            staged = await _stage_master_async(tmp_path, target_path, request_id, tail_for=tail_for)
+            await _settle_pending_append(user_id, book_id, meta, staged.old_total, request_id)
             _, segments_count = await _rewrite_book(
-                user_id, book_id, filename, blob, tmp_path, chapters,
-                request_id=request_id, on_progress=on_progress,
-                pending=("append", len(chapters), digest, append_id),
+                user_id, book_id, filename, blob, staged, request_id,
+                changed_from=staged.old_total, on_progress=on_progress,
+                pending=("append", len(staged.titles), digest, append_id),
                 record_applied=append_id,
             )
+        chapters_total = len(staged.titles)
         return {
             "ok": True,
             "bookId": book_id,
-            "totalChapters": len(chapters),
+            "totalChapters": chapters_total,
             "appendedChapters": len(additions),
             "isSegmented": segments_count > 0,
             "segmentsCount": segments_count,

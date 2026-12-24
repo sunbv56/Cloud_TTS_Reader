@@ -2,6 +2,7 @@ import os
 from typing import List
 from app.core.memory import _reclaim_memory
 from app.parsers.txt_parser import (
+    iter_chapters_from_file,
     parse_chapters_from_file,
     parse_chapters_from_text,
     parse_chapter_at_index,

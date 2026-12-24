@@ -36,10 +36,14 @@ def parse_chapters_from_text(text: str) -> List[dict]:
     return list(_iter_chapters(io.StringIO(text, newline=None)))
 
 
+def iter_chapters_from_file(file_path: str) -> Iterator[dict]:
+    with _open_text(file_path) as source:
+        yield from _iter_chapters(source)
+
+
 def parse_chapters_from_file(file_path: str) -> List[dict]:
     """Memory-efficient chapter parsing by reading TXT file line by line."""
-    with _open_text(file_path) as source:
-        return list(_iter_chapters(source))
+    return list(iter_chapters_from_file(file_path))
 
 
 def parse_chapter_at_index(file_path: str, chapter_index: int) -> Optional[dict]:
