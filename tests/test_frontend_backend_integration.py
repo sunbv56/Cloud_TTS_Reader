@@ -246,15 +246,22 @@ class TestSystemAndConfigFlow:
 
 
 class TestBookAndChapterLifecycle:
-    def test_parse_book_txt(self, client):
+    def test_parse_import_txt(self, client):
         content = "Chương 1: Mở đầu\nĐây là câu thứ nhất. Đây là câu thứ hai.\n===\nChương 2: Diễn biến\nNội dung chương 2."
         files = {"file": ("test_story.txt", io.BytesIO(content.encode("utf-8")), "text/plain")}
-        res = client.post("/api/parse-book", files=files)
+        res = client.post("/api/parse-import", data={"userId": TEST_UID}, files=files,
+                          headers={"Authorization": "Bearer mock_valid_token"})
         assert res.status_code == 200
         data = res.json()
         assert data["title"] == "test_story"
         assert len(data["chapters"]) == 2
         assert data["chapters"][0]["title"] == "Chương 1: Mở đầu"
+
+    def test_parse_import_rejects_unsupported_extension(self, client):
+        files = {"file": ("test.exe", b"binarycontent", "application/octet-stream")}
+        res = client.post("/api/parse-import", data={"userId": TEST_UID}, files=files,
+                          headers={"Authorization": "Bearer mock_valid_token"})
+        assert res.status_code == 415
 
     def test_upload_story_via_api_key_registers_library_entry(self, client, monkeypatch):
         import app.routers.books as books_mod

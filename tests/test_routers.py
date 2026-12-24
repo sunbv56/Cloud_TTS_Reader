@@ -31,10 +31,9 @@ def test_stream_audio_unauthenticated():
     assert response.status_code == 401
 
 
-def test_parse_book_invalid_extension():
-    files = {"file": ("test.exe", b"binarycontent", "application/octet-stream")}
-    response = client.post("/api/parse-book", files=files)
-    assert response.status_code == 415
+@pytest.mark.parametrize("path", ["/api/parse-book", "/api/append-chapter", "/api/download-chapters"])
+def test_unused_endpoints_are_gone(path):
+    assert client.post(path).status_code == 404
 
 
 def test_index_link_preview_uses_request_origin():

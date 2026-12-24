@@ -85,45 +85,6 @@ logger = logging.getLogger("cloud_tts_reader")
 router = APIRouter(tags=["Books"])
 
 
-@router.post("/api/parse-book")
-async def parse_book(file: UploadFile = File(...)):
-    upload_error = _validate_text_upload(file)
-    if upload_error:
-        return upload_error
-    request_id = uuid.uuid4().hex[:16]
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
-    tmp_path = tmp.name
-    tmp.close()
-
-    try:
-        try:
-            await _save_upload_with_limit(file, tmp_path, MAX_UPLOAD_BYTES)
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=413)
-        if (file.filename or "").lower().endswith(".txt"):
-            encoding_error = _validate_supported_text_encoding(tmp_path)
-            if encoding_error:
-                return encoding_error
-        try:
-            chapters = await _run_blocking(
-                "parse_book_file", parse_book_file, tmp_path, file.filename, request_id=request_id
-            )
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=422)
-        
-        chapters_metadata = await _run_blocking(
-            "build_chapters_summary", build_chapters_summary, chapters, request_id=request_id
-        )
-
-        return JSONResponse({
-            "title": os.path.splitext(file.filename or "book")[0],
-            "chapters": chapters_metadata
-        })
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-
-
 IMPORT_JOB_TTL_SECONDS = 3600
 _import_jobs: dict = {}
 
@@ -1064,9 +1025,7 @@ async def get_story_file(request: Request, userId: str, storyId: str, filename: 
 
 @router.get("/api/stories/{userId}/{storyId}/parsed")
 async def get_parsed_story(request: Request, userId: str, storyId: str, filename: str = Query(...)):
-    """Parse a legacy book straight from storage. Opening one used to download
-    the whole file to the client and upload it back to /api/parse-book; this
-    skips both transfers and warms the disk cache used by per-chapter reads."""
+    """Parse a legacy book straight from storage, warming the disk cache used by per-chapter reads."""
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
@@ -1278,147 +1237,6 @@ async def get_chapter_sentences(
             return JSONResponse({"error": "File not found"}, status_code=404)
         logger.exception("legacy_chapter_download_failed filename=%s chapter=%s", filename, chapterIndex)
         return JSONResponse({"error": "Chapter source unavailable", "retryable": True}, status_code=503)
-
-
-@router.post("/api/append-chapter")
-async def append_chapter(
-    request: Request,
-    userId: str = Form(...),
-    bookId: str = Form(...),
-    filename: str = Form(...),
-    file: UploadFile = File(...)
-):
-    auth_error = _authorization_error(request, userId)
-    if auth_error:
-        return auth_error
-
-    try:
-        bucket = storage.bucket()
-    except Exception as e:
-        return JSONResponse({"error": f"Could not access storage bucket: {e}"}, status_code=500)
-
-    blob_path = f"users/{userId}/files/{filename}"
-    blob = bucket.blob(blob_path)
-
-    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
-    tmp_path = tmp.name
-    tmp.close()
-    try:
-        is_recovered = False
-        if not blob.exists() and bookId:
-            story_ref = db_admin.collection("users").document(userId).collection("stories").document(bookId)
-            story_doc = story_ref.get()
-            if story_doc.exists:
-                meta = story_doc.to_dict()
-                if meta.get("isSegmented") and meta.get("segmentsCount"):
-                    recovered_text = reconstruct_text_from_segments(
-                        userId, bookId, meta["segmentsCount"], int(meta.get("segmentFormatVersion") or 0)
-                    )
-                    if recovered_text:
-                        with open(tmp_path, "w", encoding="utf-8") as f:
-                            f.write(recovered_text + "\n\n")
-                        is_recovered = True
-
-        if not is_recovered and blob.exists():
-            blob.download_to_filename(tmp_path)
-            with open(tmp_path, "a", encoding="utf-8") as f:
-                f.write("\n\n")
-
-        appended_path = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
-        appended_path.close()
-        try:
-            await _save_upload_with_limit(file, appended_path.name, MAX_APPEND_BYTES)
-            with open(appended_path.name, "rb") as source, open(tmp_path, "ab") as target:
-                while chunk := source.read(1024 * 1024):
-                    target.write(chunk)
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=413)
-        finally:
-            if os.path.exists(appended_path.name):
-                os.remove(appended_path.name)
-
-        chapters = parse_chapters_from_file(tmp_path)
-        total_chapters = len(chapters)
-        is_segmented = _should_segment_book(total_chapters)
-
-        if is_segmented:
-            story_id = bookId if bookId else (sanitize_slug(filename.replace(".txt", "")) + "_" + str(int(asyncio.get_event_loop().time())))
-
-            segments = partition_chapters(chapters)
-            chapter_counts = []
-            story_metadata = {
-                "id": story_id,
-                "title": filename.replace(".txt", ""),
-                "totalChapters": total_chapters,
-                "isSegmented": True,
-                "segmentFormatVersion": SEGMENT_FORMAT_VERSION,
-                "segmentSize": SEGMENT_CHAPTER_SIZE,
-                "segmentsCount": len(segments),
-                "updatedAt": firestore.SERVER_TIMESTAMP
-            }
-
-            for i, seg_chapters in enumerate(segments):
-                seg_data = []
-                for chap in seg_chapters:
-                    sentences = split_text_into_chunks(chap['content'])
-                    chapter_counts.append(len(sentences))
-                    seg_data.append({"title": chap['title'], "sentences": sentences})
-
-                seg_blob_path = segment_blob_path(userId, story_id, i, SEGMENT_FORMAT_VERSION)
-                _upload_json_blob(bucket.blob(seg_blob_path), seg_data)
-                del seg_data
-                gc.collect()
-
-            story_metadata["chapterCounts"] = chapter_counts
-            db_admin.collection("users").document(userId).collection("stories").document(story_id).set(story_metadata, merge=True)
-
-            blob.upload_from_filename(tmp_path)
-            _invalidate_legacy_source_cache(userId, filename)
-        else:
-            blob.upload_from_filename(tmp_path)
-            _invalidate_legacy_source_cache(userId, filename)
-
-            story_id = bookId
-            if story_id:
-                chapters_summary = []
-                for chap in chapters:
-                    sentences = split_text_into_chunks(chap['content'])
-                    chapters_summary.append({"title": chap['title'], "count": len(sentences)})
-
-                db_admin.collection("users").document(userId).collection("stories").document(story_id).set({
-                    "id": story_id,
-                    "title": filename.replace(".txt", ""),
-                    "totalChapters": total_chapters,
-                    "chaptersSummary": chapters_summary,
-                    "isSegmented": False,
-                    "updatedAt": firestore.SERVER_TIMESTAMP
-                }, merge=True)
-
-        if story_id:
-            toc_counts = chapter_counts if is_segmented else [item["count"] for item in chapters_summary]
-            write_toc_cache(userId, story_id, chapters, toc_counts)
-
-        chapters_metadata = []
-        for chap in chapters:
-            sentences = split_text_into_chunks(chap['content'])
-            chapters_metadata.append({
-                "title": chap['title'],
-                "count": len(sentences)
-            })
-
-        return JSONResponse({
-            "title": filename.replace(".txt", ""),
-            "chapters": chapters_metadata,
-            "isSegmented": is_segmented
-        })
-    except Exception as e:
-        logger.error("Error in append_chapter processing: %s", e)
-    finally:
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
 
 
 @router.post("/api/delete-chapters")
