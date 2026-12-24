@@ -7352,6 +7352,9 @@ async function flushChapterDelete() {
             STATE.currentChapterIndex = 0;
         }
         await renderChapter(STATE.currentChapterIndex);
+        // The saved position counts sentences from the start of the book, so removed chapters shift it.
+        STATE.searchPeek = null;
+        void saveProgress(true).catch(err => console.debug('[Progress] Save after delete skipped:', err.message));
 
     } catch (err) {
         console.error('Delete Error:', err);
