@@ -22,8 +22,6 @@ MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
 MAX_APPEND_BYTES = int(os.getenv("MAX_APPEND_BYTES", str(10 * 1024 * 1024)))
 MAX_APPEND_CHAPTERS = int(os.getenv("MAX_APPEND_CHAPTERS", "1000"))
 MAX_TTS_TEXT_CHARS = int(os.getenv("MAX_TTS_TEXT_CHARS", "5000"))
-MAX_DOWNLOAD_CHAPTERS = int(os.getenv("MAX_DOWNLOAD_CHAPTERS", "5"))
-MAX_DOWNLOAD_SENTENCES = int(os.getenv("MAX_DOWNLOAD_SENTENCES", "50000"))
 
 try:
     MAX_WS_WORKERS = max(1, min(50, int(os.getenv("MAX_WS_WORKERS", "50"))))

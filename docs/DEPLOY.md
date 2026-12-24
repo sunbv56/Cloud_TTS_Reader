@@ -69,7 +69,7 @@ Tắt: đặt lại `ENABLE_CONTENT_SEARCH=0`.
 
 Biến đi kèm:
 
-- `CONTENT_SEARCH_CACHE_DIR`: thư mục cache của tìm kiếm.
+- `CONTENT_SEARCH_CACHE_DIR`: thư mục cache của tìm kiếm, mặc định nằm trong thư mục tạm của hệ thống. Nên trỏ tới ổ đĩa còn dữ liệu sau khi khởi động lại; cache nặng khoảng 3 lần file truyện.
 - `CONTENT_SEARCH_CACHE_MAX_BYTES`: mặc định 1 GiB.
 - `EDGE_CACHE_DIR`: để trống là tắt. File cache chứa nội dung sách dạng chữ thường, không mã hóa, và chỉ bị xóa khi cache dọn bớt dung lượng. Chọn thư mục mà người khác không đọc được.
 - `EDGE_CACHE_MAX_BYTES`: mặc định 1 GiB. Bằng 0 hoặc nhỏ hơn là không giới hạn.

@@ -7,7 +7,6 @@ import time
 from contextlib import aclosing
 from contextvars import ContextVar
 from typing import List, AsyncGenerator
-from pydantic import BaseModel
 import edge_tts
 from app.core.config import (
     TTS_CHUNK_TIMEOUT_SECONDS,
@@ -50,23 +49,6 @@ def _open_edge_cache(cache_dir: str, max_bytes: int) -> ChunkCache | None:
 
 
 _edge_cache = _open_edge_cache(EDGE_CACHE_DIR, EDGE_CACHE_MAX_BYTES)
-
-
-class ChapterDownloadItem(BaseModel):
-    chapterIndex: int
-    title: str
-    sentences: List[str]
-
-
-class ChapterDownloadRequest(BaseModel):
-    bookTitle: str
-    chapters: List[ChapterDownloadItem]
-    voice: str = "vi-VN-HoaiMyNeural"
-    rate: str = "+0%"
-    pitch: str = "+0Hz"
-    volume: str = "+0%"
-    useProxy: bool | None = None
-    gttsFallback: bool | None = None
 
 
 # Per-request reader toggles; None means "use the server default". Tasks
