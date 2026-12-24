@@ -126,7 +126,6 @@ async def _refuse_unauthenticated(request: Request):
 
 
 def _capped_request(request: Request, max_bytes: int) -> StarletteRequest:
-    """The same request, but reading more than max_bytes raises RequestBodyRefused."""
     declared = request.headers.get("content-length")
     if declared is not None:
         if not declared.isdigit():
