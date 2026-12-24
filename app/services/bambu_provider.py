@@ -30,6 +30,14 @@ BAMBU_VOICE_PREFIX = "bambu:"
 BAMBU_REPO_ID = "Achilles822/bambu-breeze"
 BAMBU_SAMPLE_RATE = 24000
 BAMBU_PLBERT_TOKEN_LIMIT = 510
+BAMBU_FIRST_PIECE_CHARS = 80
+BAMBU_PIECE_CHARS = 140
+BAMBU_MAX_SPLIT_TOKENS = 160
+BAMBU_MIN_PIECE_WORDS = 5
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…;:])\s+")
+_CLAUSE_END = re.compile(r"(?<=[,，—–])\s+")
+_HAS_SPEECH = re.compile(r"\w")
 
 BAMBU_VOICES: list[dict[str, str]] = [
     {
@@ -647,6 +655,68 @@ async def _synthesize_piece_bytes(
     return mp3_bytes
 
 
+def _pack_bambu_pieces(parts: list[str], limit: int, first_limit: int) -> list[str]:
+    pieces: list[str] = []
+    for part in parts:
+        cap = first_limit if len(pieces) == 1 else limit
+        if pieces and len(pieces[-1]) + 1 + len(part) <= cap:
+            pieces[-1] = f"{pieces[-1]} {part}"
+        else:
+            pieces.append(part)
+    return pieces
+
+
+def _split_bambu_pieces(
+    text: str,
+    split_sentences,
+    limit: int = BAMBU_PIECE_CHARS,
+    first_limit: int = BAMBU_FIRST_PIECE_CHARS,
+) -> list[str]:
+    """Split long Vietnamese lines into short progressive chunks so the first
+    piece plays quickly on CPU while the rest synthesizes behind it."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    first_limit = min(first_limit, limit)
+    if len(text) <= first_limit:
+        base_pieces = [text] if _HAS_SPEECH.search(text) else []
+    else:
+        parts: list[str] = []
+        for sentence in _SENTENCE_END.split(text):
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            cap = first_limit if not parts else limit
+            if len(sentence) > cap:
+                parts.extend(p.strip() for p in _CLAUSE_END.split(sentence) if p.strip())
+            else:
+                parts.append(sentence)
+        base_pieces = _pack_bambu_pieces(parts, limit, first_limit)
+
+    # A fragment of a few words sounds distorted or is rejected as
+    # too_few_phones (and skipped), so it is read with a neighbouring piece.
+    final_pieces: list[str] = []
+    carry = ""
+    for piece in base_pieces:
+        sub = split_sentences(piece, lang="vi", max_tokens=BAMBU_MAX_SPLIT_TOKENS)
+        for item in sub:
+            item = (item or "").strip()
+            if not _HAS_SPEECH.search(item):
+                continue
+            item = f"{carry} {item}".strip()
+            if len(item.split()) < BAMBU_MIN_PIECE_WORDS:
+                carry = item
+                continue
+            carry = ""
+            final_pieces.append(item)
+    if carry:
+        if final_pieces:
+            final_pieces[-1] = f"{final_pieces[-1]} {carry}"
+        else:
+            final_pieces.append(carry)
+    return final_pieces
+
+
 async def synthesize_bambu_pieces(
     text: str,
     voice: str,
@@ -661,7 +731,7 @@ async def synthesize_bambu_pieces(
 
     tts, split_sentences, encode_ids = await asyncio.to_thread(_ensure_bambu_loaded)
     voice_tts = await asyncio.to_thread(_get_tts_for_voice, tts, model_dir, voice_entry)
-    pieces = split_sentences(text, lang="vi", max_tokens=400)
+    pieces = _split_bambu_pieces(text, split_sentences)
     for piece_text in pieces:
         mp3_bytes = await _synthesize_piece_bytes(
             voice_tts, encode_ids, model_dir, voice_entry, piece_text, speed

@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from app.core.config import STATIC_DIR
 from app.core.memory import _reclaim_memory
-from app.routers import system, tts, books, ws_tts
+from app.routers import system, tts, books, ws_tts, user_settings
 
 
 @asynccontextmanager
@@ -56,6 +56,7 @@ def create_app() -> FastAPI:
     application.include_router(tts.router)
     application.include_router(books.router)
     application.include_router(ws_tts.router)
+    application.include_router(user_settings.router)
     if os.getenv("ENABLE_COSMOS", "").strip().lower() in ("1", "true", "yes"):
         from app.routers import cosmos
         application.include_router(cosmos.router)
