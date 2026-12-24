@@ -5557,6 +5557,15 @@ document.getElementById('save-image-crop-btn')?.addEventListener('click', async 
     }
 });
 
+// One id per prepared append: a retry of the same chapters reuses it, so the server can tell it from a new append.
+function mergeAppendId(session, chapters) {
+    const signature = JSON.stringify(chapters);
+    if (session.appendKey?.signature !== signature) {
+        session.appendKey = { id: `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, signature };
+    }
+    return session.appendKey.id;
+}
+
 async function confirmMergeChapters() {
     if (!mergeSession || !STATE.user) return;
     saveMergeDraft();
@@ -5566,6 +5575,7 @@ async function confirmMergeChapters() {
         return;
     }
     const { bookId, filename } = mergeSession;
+    const appendId = mergeAppendId(mergeSession, chapters);
     const returnTarget = modalReturnFocus.get('merge-chapters-modal');
     const button = document.getElementById('confirm-merge-btn');
     setButtonLoading(button, true, tr('merging', 'Đang nối chương...'));
@@ -5585,7 +5595,8 @@ async function confirmMergeChapters() {
                 bookId: bookId,
                 filename: filename,
                 chapters: chapters,
-                background: true
+                background: true,
+                appendId
             })
         });
         let data = await response.json().catch(() => ({}));
