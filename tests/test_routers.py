@@ -685,7 +685,11 @@ def toc_client(book_env, monkeypatch):
     async def allow(request, user_id):
         return None
 
+    async def not_refused(request):
+        return None
+
     monkeypatch.setattr(books, "_authorization_error_async", allow)
+    monkeypatch.setattr(books, "_refuse_unauthenticated", not_refused)
     monkeypatch.setattr(books, "storage", book_env)
     monkeypatch.setattr(books, "db_admin", book_env)
     return TestClient(create_app())
@@ -855,6 +859,10 @@ _BODY_ROUTES = [
     ("POST", "/api/parse-import", [("content-type", "multipart/form-data; boundary=x")]),
     ("POST", "/api/stories/u1/b1/images", [("content-type", "multipart/form-data; boundary=x")]),
     ("PUT", "/api/stories/u1/b1/images/img1", [("content-type", "multipart/form-data; boundary=x")]),
+    ("POST", "/api/update-chapter", [("content-type", "multipart/form-data; boundary=x")]),
+    ("POST", "/api/delete-chapters", [("content-type", "multipart/form-data; boundary=x")]),
+    ("POST", "/api/get-chapter-content", [("content-type", "multipart/form-data; boundary=x")]),
+    ("POST", "/api/get-chapter-sentences", [("content-type", "multipart/form-data; boundary=x")]),
 ]
 
 
@@ -1248,3 +1256,26 @@ def test_migration_records_a_pending_append_whose_chapters_are_in_the_master(boo
     asyncio.run(book_service.migrate_legacy_book_to_segments("u1", "mig", "mig.txt"))
     doc = book_env.docs["users", "u1", "stories", "mig"]
     assert doc["appliedAppends"] == ["ap-migrate-01"] and doc.get("dirtyOp") is None
+
+
+def test_update_with_a_stale_chapter_total_changes_nothing(book_env, toc_client):
+    book = _seed_book(book_env, 5)
+    before = book_env.text(f"users/u1/files/{book}.txt")
+    response = toc_client.post("/api/update-chapter", data={
+        "userId": "u1", "bookId": book, "filename": f"{book}.txt", "chapterIndex": "0",
+        "newContent": "Mới", "expectedTotal": "4",
+    })
+    assert response.status_code == 409
+    assert book_env.text(f"users/u1/files/{book}.txt") == before
+
+
+def test_update_fits_the_limit_for_multibyte_vietnamese(book_env, toc_client, monkeypatch):
+    from app.routers import books
+
+    monkeypatch.setattr(books, "MAX_NEW_CONTENT_CHARS", 3000)
+    book = _seed_book(book_env, 5)
+    data = {"userId": "u1", "bookId": book, "filename": f"{book}.txt", "chapterIndex": "0"}
+    accepted = toc_client.post("/api/update-chapter", data={**data, "newContent": "ộ" * 3000})
+    assert accepted.status_code == 200, accepted.text
+    too_long = toc_client.post("/api/update-chapter", data={**data, "newContent": "ộ" * 3001})
+    assert too_long.status_code == 413

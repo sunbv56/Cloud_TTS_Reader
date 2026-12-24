@@ -420,9 +420,11 @@ async def _try_update_segment(
 
 async def update_book_chapter(
     user_id: str, book_id: str, filename: str, chapter_index: int, new_content: str,
-    request_id: Optional[str] = None,
+    request_id: Optional[str] = None, expected_total: Optional[int] = None,
 ) -> dict:
     async with _edit_book(user_id, book_id, filename, request_id) as (blob, tmp_path, chapters):
+        if expected_total is not None and expected_total != len(chapters):
+            raise BookEditError("The chapter list changed. Reload the book and try again.", 409)
         if not 0 <= chapter_index < len(chapters):
             raise BookEditError("Chapter index out of range", 400)
         # Content with a "===" line becomes several chapters, blank content none.

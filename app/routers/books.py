@@ -95,20 +95,44 @@ router = APIRouter(tags=["Books"])
 IMPORT_JOB_TTL_SECONDS = 3600
 _import_jobs: dict = {}
 MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+SMALL_FORM_OVERHEAD_BYTES = 64 * 1024
+MAX_CHAPTER_ID_FORM_BYTES = 16 * 1024
+MAX_DELETE_FORM_BYTES = 64 * 1024
 APPEND_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
 MAX_COVERS_BODY_BYTES = 256 * 1024
 MAX_MANIFEST_BODY_BYTES = 256 * 1024
 
 
 async def _read_import_form(request: Request, max_bytes: int):
+    return await _read_form(request, max_bytes, overhead=MULTIPART_OVERHEAD_BYTES)
+
+
+async def _read_form(request: Request, max_bytes: int, overhead: int = SMALL_FORM_OVERHEAD_BYTES, max_fields: int = 20):
     try:
-        return await _capped_request(request, max_bytes + MULTIPART_OVERHEAD_BYTES).form(
-            max_part_size=max_bytes, max_fields=20
+        return await _capped_request(request, max_bytes + overhead).form(
+            max_part_size=max_bytes, max_fields=max_fields
         )
     except RequestBodyRefused as exc:
         return JSONResponse({"error": exc.message}, status_code=exc.status_code)
     except Exception as exc:
         return JSONResponse({"error": f"Form payload error: {exc}"}, status_code=400)
+
+
+def _form_text(form, name: str) -> Optional[str]:
+    value = form.get(name)
+    return value if isinstance(value, str) else None
+
+
+def _form_int(form, name: str, required: bool = True) -> Optional[int]:
+    raw = _form_text(form, name)
+    if raw is None or raw == "":
+        if required:
+            raise ValueError(f"{name} is required")
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer")
 
 
 async def _read_import_form_with_fields(request: Request, max_bytes: int, max_fields: int):
@@ -1368,12 +1392,20 @@ async def export_story_text(userId: str, storyId: str, request: Request):
 
 
 @router.post("/api/get-chapter-sentences")
-async def get_chapter_sentences(
-    request: Request,
-    userId: str = Form(...),
-    filename: str = Form(...),
-    chapterIndex: int = Form(...)
-):
+async def get_chapter_sentences(request: Request):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    form = await _read_form(request, MAX_CHAPTER_ID_FORM_BYTES, overhead=16 * 1024)
+    if isinstance(form, JSONResponse):
+        return form
+    userId, filename = _form_text(form, "userId"), _form_text(form, "filename")
+    if not userId or not filename:
+        return JSONResponse({"error": "userId and filename are required"}, status_code=400)
+    try:
+        chapterIndex = _form_int(form, "chapterIndex")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
@@ -1427,14 +1459,21 @@ async def _book_edit_response(operation) -> JSONResponse:
 
 
 @router.post("/api/delete-chapters")
-async def delete_chapters(
-    request: Request,
-    userId: str = Form(...),
-    bookId: str = Form(...),
-    filename: str = Form(...),
-    indices: str = Form(...),
-    expectedTotal: Optional[int] = Form(None),
-):
+async def delete_chapters(request: Request):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    form = await _read_form(request, MAX_DELETE_FORM_BYTES, overhead=16 * 1024)
+    if isinstance(form, JSONResponse):
+        return form
+    userId, bookId, filename, indices = (_form_text(form, k) for k in ("userId", "bookId", "filename", "indices"))
+    if not userId or not bookId or not filename or indices is None:
+        return JSONResponse({"error": "userId, bookId, filename and indices are required"}, status_code=400)
+    try:
+        expectedTotal = _form_int(form, "expectedTotal", required=False)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
@@ -1458,30 +1497,46 @@ async def delete_chapters(
 
 
 @router.post("/api/get-chapter-content")
-async def get_chapter_content(
-    request: Request,
-    userId: str = Form(...),
-    bookId: str = Form(None),
-    filename: str = Form(...),
-    chapterIndex: int = Form(...)
-):
+async def get_chapter_content(request: Request):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    form = await _read_form(request, MAX_CHAPTER_ID_FORM_BYTES, overhead=16 * 1024)
+    if isinstance(form, JSONResponse):
+        return form
+    userId, bookId, filename = _form_text(form, "userId"), _form_text(form, "bookId"), _form_text(form, "filename")
+    if not userId or not filename:
+        return JSONResponse({"error": "userId and filename are required"}, status_code=400)
+    try:
+        chapterIndex = _form_int(form, "chapterIndex")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
     return await _book_edit_response(
-        read_book_chapter(userId, bookId, filename, chapterIndex, request_id=_request_id(request))
+        read_book_chapter(userId, bookId or None, filename, chapterIndex, request_id=_request_id(request))
     )
 
 
 @router.post("/api/update-chapter")
-async def update_chapter(
-    request: Request,
-    userId: str = Form(...),
-    bookId: str = Form(...),
-    filename: str = Form(...),
-    chapterIndex: int = Form(...),
-    newContent: str = Form(...)
-):
+async def update_chapter(request: Request):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    # A Vietnamese letter is 3 bytes in multipart and up to 9 in url-encoded bodies, so the cap follows the latter.
+    form = await _read_form(request, 9 * MAX_NEW_CONTENT_CHARS + 4096, overhead=SMALL_FORM_OVERHEAD_BYTES)
+    if isinstance(form, JSONResponse):
+        return form
+    userId, bookId, filename = _form_text(form, "userId"), _form_text(form, "bookId"), _form_text(form, "filename")
+    newContent = _form_text(form, "newContent")
+    if not userId or not bookId or not filename or newContent is None:
+        return JSONResponse({"error": "userId, bookId, filename and newContent are required"}, status_code=400)
+    try:
+        chapterIndex = _form_int(form, "chapterIndex")
+        expectedTotal = _form_int(form, "expectedTotal", required=False)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
@@ -1490,5 +1545,8 @@ async def update_chapter(
             "error": f"newContent exceeds the {MAX_NEW_CONTENT_CHARS}-character limit"
         }, status_code=413)
     return await _book_edit_response(
-        update_book_chapter(userId, bookId, filename, chapterIndex, newContent, request_id=_request_id(request))
+        update_book_chapter(
+            userId, bookId, filename, chapterIndex, newContent,
+            request_id=_request_id(request), expected_total=expectedTotal,
+        )
     )
