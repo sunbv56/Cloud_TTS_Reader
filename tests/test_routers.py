@@ -548,6 +548,9 @@ class _BookBlob:
         return self.path in self.backend.objects
 
     def _payload(self):
+        for fragment, gate in self.backend.gates.items():
+            if fragment in self.path:
+                gate.wait(5)
         if any(fragment in self.path for fragment in self.backend.broken_reads):
             raise RuntimeError(f"read failed: {self.path}")
         if self.path not in self.backend.objects:
@@ -901,3 +904,104 @@ def test_export_text_rebuilds_from_segments_and_reports_a_missing_one(book_env, 
     del book_env.objects[f"users/u1/stories/{book}/segments/v2/seg_3.json"]
     broken = toc_client.get(f"/api/stories/u1/{book}/export-text")
     assert broken.status_code == 409 and broken.json()["missingSegment"] == 3
+
+
+def test_migration_holds_the_book_lock_until_it_finishes(book_env):
+    import asyncio
+    import threading
+    from app.services import book_service
+    from app.services.cache_service import book_lock
+
+    book = "legacy"
+    book_env.put(f"users/u1/files/{book}.txt", _book_master(260))
+    book_env.docs["users", "u1", "stories", book] = {"title": book, "filename": f"{book}.txt"}
+    gate = threading.Event()
+    book_env.gates[f"users/u1/files/{book}.txt"] = gate
+
+    async def scenario():
+        task = asyncio.create_task(book_service.migrate_legacy_book_to_segments("u1", book, f"{book}.txt"))
+        await asyncio.sleep(0.1)
+        held_while_running = book_lock("u1", book).locked()
+        gate.set()
+        await task
+        return held_while_running, book_lock("u1", book).locked()
+
+    assert asyncio.run(scenario()) == (True, False)
+    assert book_env.docs["users", "u1", "stories", book]["segmentationState"] == "ready"
+
+
+def test_story_delete_holds_the_book_lock_while_removing_objects(book_env, toc_client, monkeypatch):
+    from app.routers import books
+    from app.services.cache_service import book_lock
+
+    held = []
+
+    def delete_objects(user_id, story_id, filename):
+        held.append(book_lock(user_id, story_id).locked())
+
+    monkeypatch.setattr(books, "_delete_story_objects", delete_objects)
+    response = toc_client.delete("/api/stories/u1/b1/storage?filename=b1.txt")
+    assert response.status_code == 200 and held == [True]
+
+
+def test_full_rewrites_run_one_at_a_time_across_books(book_env, monkeypatch):
+    import asyncio
+    from app.services import book_service
+
+    active, peak = [0], [0]
+    original = book_service._rewrite_book
+
+    async def tracked(*args, **kwargs):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        try:
+            await asyncio.sleep(0.05)
+            return await original(*args, **kwargs)
+        finally:
+            active[0] -= 1
+
+    monkeypatch.setattr(book_service, "_rewrite_book", tracked)
+    monkeypatch.setattr(book_service, "_book_rewrite_semaphore", asyncio.Semaphore(1))
+    _seed_book(book_env, 3, "b1")
+    _seed_book(book_env, 3, "b2")
+
+    async def both():
+        await asyncio.gather(
+            book_service.delete_book_chapters("u1", "b1", "b1.txt", []),
+            book_service.delete_book_chapters("u1", "b2", "b2.txt", []),
+        )
+
+    asyncio.run(both())
+    assert peak[0] == 1
+
+
+def test_rewriting_a_master_drops_its_cached_legacy_source(book_env, tmp_path):
+    import os
+    from app.services import book_service, cache_service
+
+    def download(path):
+        with open(path, "w", encoding="utf-8") as target:
+            target.write("Chương 1\nbản cũ")
+
+    cached_path, _ = cache_service._get_or_download_legacy_source(download, "u-cache-test", "x.txt")
+    assert os.path.exists(cached_path)
+    replacement = tmp_path / "new.txt"
+    replacement.write_text("Chương 1\nbản mới", encoding="utf-8")
+    book_service._upload_master(book_env.blob("users/u-cache-test/files/x.txt"), str(replacement), "u-cache-test", "x.txt")
+    assert not os.path.exists(cached_path)
+
+
+def test_append_refuses_the_fast_path_when_the_tail_segment_disagrees(book_env, tmp_path):
+    import asyncio
+    import json
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    tail = f"users/u1/stories/{book}/segments/v2/seg_5.json"
+    book_env.put(tail, json.dumps(json.loads(book_env.text(tail))[:9]))
+    blob = book_env.blob(f"users/u1/files/{book}.txt")
+    additions = [{"title": "Thêm", "content": "Thêm\n\nNội dung."}]
+    result = asyncio.run(book_service._try_append_segmented_chapters(
+        "u1", book, f"{book}.txt", blob, additions, str(tmp_path / "master.txt")
+    ))
+    assert result is None and book_env.uploads == []
