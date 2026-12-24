@@ -366,3 +366,110 @@ def test_content_search_stops_at_time_budget(search_env, monkeypatch):
     monkeypatch.setattr(search_service, "SEARCH_BUDGET_SECONDS", -1)
     data = search_env.run("kho bau", "b")
     assert data == {"results": [], "truncated": True, "searchedBooks": 0, "failedBooks": []}
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer nope"}, {"X-API-Key": "nope"}])
+def test_content_search_refuses_anonymous_callers_before_reading_the_body(monkeypatch, headers):
+    import asyncio
+    from app.server import create_app
+    monkeypatch.setenv("ENABLE_CONTENT_SEARCH", "true")
+    reads, sent = [], []
+
+    async def receive():
+        reads.append(1)
+        return {"type": "http.request", "body": b"x" * 1024, "more_body": len(reads) < 1000}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+        "path": "/api/search/content", "raw_path": b"/api/search/content", "query_string": b"", "root_path": "",
+        "headers": [(name.lower().encode(), value.encode()) for name, value in headers.items()],
+        "client": ("test", 1), "server": ("test", 80),
+    }
+    asyncio.run(create_app()(scope, receive, send))
+    assert sent[0]["status"] == 401
+    assert reads == []
+
+
+def test_content_search_caps_streamed_body(search_env):
+    pulled = []
+
+    def endless():
+        for _ in range(1000):
+            pulled.append(1)
+            yield b" " * 1024
+
+    response = search_env.client.post("/api/search/content", content=endless())
+    assert response.status_code == 413 and "error" in response.json()
+
+    search_env.run("abc", *[f"{number:03}" + "ộ" * 197 for number in range(100)])
+
+
+def test_content_search_rejects_lone_surrogates(search_env):
+    for body in (
+        b'{"userId":"u1","query":"abc","bookIds":["\\ud800"]}',
+        b'{"userId":"u1","query":"ab\\ud800","bookIds":["b"]}',
+    ):
+        response = search_env.client.post("/api/search/content", content=body)
+        assert response.status_code == 400 and "error" in response.json()
+
+
+def test_content_search_rebuilds_damaged_index(search_env):
+    search_env.add_book("b", "Chương 1\n" + "kho báu\n" * 30)
+    assert len(search_env.run("kho bau", "b")["results"]) == 30
+    pristine = next(search_env.cache_dir.glob("*.db")).read_bytes()
+    damaged = [b"", pristine[:-1], pristine[:5000], pristine.replace(b"kho bau", b"kho bao"),
+               pristine.replace("kho báu".encode(), b"kho b\xff\xffu")]
+    damaged += [pristine[:at] + bytes([pristine[at] ^ 0x55]) + pristine[at + 1:]
+                for at in range(0, len(pristine), len(pristine) // 40)]
+    for content in damaged:
+        next(search_env.cache_dir.glob("*.db")).write_bytes(content)
+        data = search_env.run("kho bau", "b")
+        assert len(data["results"]) == 30 and data["failedBooks"] == []
+
+
+def _delete_story(search_env, monkeypatch, book_id):
+    from app.routers import books
+
+    async def allow(request, user_id):
+        return None
+
+    def delete_objects(user_id, story_id, filename):
+        search_env.objects.pop(f"users/{user_id}/files/{filename}", None)
+
+    monkeypatch.setattr(books, "_authorization_error_async", allow)
+    monkeypatch.setattr(books, "storage", search_env)
+    monkeypatch.setattr(books, "db_admin", search_env)
+    monkeypatch.setattr(books, "_delete_story_objects", delete_objects)
+    monkeypatch.setattr(
+        _SearchRef, "delete", lambda ref: search_env.docs.pop(ref.path, None), raising=False
+    )
+    return search_env.client.delete(f"/api/stories/u1/{book_id}/storage?filename={book_id}.txt")
+
+
+def test_deleting_a_story_removes_its_search_index(search_env, monkeypatch):
+    for name in ("a", "b"):
+        search_env.add_book(name, "Chương 1\nkho báu")
+    search_env.run("kho bau", "a", "b")
+    assert _delete_story(search_env, monkeypatch, "a").status_code == 200
+    assert len(list(search_env.cache_dir.iterdir())) == 1
+    assert search_env.run("kho bau", "a", "b")["failedBooks"] == ["a"]
+
+    search_env.add_book("a", "Chương 1\nkho báu")
+    assert len(search_env.run("kho bau", "a")["results"]) == 1
+
+
+def test_search_running_during_delete_leaves_no_index(search_env, monkeypatch):
+    from app.services import search_service
+    search_env.add_book("b", "Chương 1\nkho báu")
+    seal = search_service._seal
+
+    def delete_then_seal(path):
+        assert _delete_story(search_env, monkeypatch, "b").status_code == 200
+        seal(path)
+
+    monkeypatch.setattr(search_service, "_seal", delete_then_seal)
+    assert search_env.run("kho bau", "b")["failedBooks"] == ["b"]
+    assert list(search_env.cache_dir.iterdir()) == []

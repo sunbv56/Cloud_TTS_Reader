@@ -29,10 +29,23 @@ METADATA_BATCH = 8
 SEARCH_BUDGET_SECONDS = 60
 STALE_TEMP_SECONDS = 3600
 
+CHECKSUM_BYTES = 32
+
 _build_lock = asyncio.Lock()
+_publish_lock = threading.Lock()
+_removals: dict = {}
+_verified: dict = {}
 
 
 class SearchCancelled(Exception):
+    pass
+
+
+class IndexDamaged(Exception):
+    pass
+
+
+class BookRemoved(Exception):
     pass
 
 
@@ -125,6 +138,7 @@ class BookSource:
     segments_count: int
     segment_version: int
     chapter_counts: Optional[list]
+    removals: int
 
 
 def _cache_dir() -> str:
@@ -137,8 +151,12 @@ def _digest(*parts) -> str:
     return hashlib.sha256(json.dumps(parts, default=str).encode("utf-8")).hexdigest()[:32]
 
 
+def _book_key(user_id: str, book_id: str) -> str:
+    return _digest(user_id, book_id)
+
+
 def _index_path(source: BookSource, stamp: str) -> str:
-    book = _digest(source.user_id, source.book_id)
+    book = _book_key(source.user_id, source.book_id)
     version = _digest(
         INDEX_FORMAT, source.path, stamp, source.segments_count, source.segment_version, source.chapter_counts
     )
@@ -147,13 +165,15 @@ def _index_path(source: BookSource, stamp: str) -> str:
 
 def _touch(path: str) -> bool:
     try:
-        os.utime(path)
+        # Recency lives in atime; mtime has to keep identifying the verified content.
+        os.utime(path, ns=(time.time_ns(), os.stat(path).st_mtime_ns))
         return True
     except FileNotFoundError:
         return False
 
 
 def _remove(path: str) -> None:
+    _verified.pop(path, None)
     try:
         os.remove(path)
     except FileNotFoundError:
@@ -181,12 +201,57 @@ def _prune_cache(current: str) -> None:
                     continue
                 total += info.st_size
                 if entry.name != name:
-                    entries.append((info.st_mtime, info.st_size, entry.path))
+                    entries.append((info.st_atime, info.st_size, entry.path))
     for _, size, path in sorted(entries):
         if total <= CONTENT_SEARCH_CACHE_MAX_BYTES:
             break
         _remove(path)
         total -= size
+
+
+def forget_book(user_id: str, book_id: str) -> None:
+    """Drop a deleted book's index and stop any build already under way from publishing one."""
+    key = _book_key(user_id, book_id)
+    with _publish_lock:
+        _removals[key] = _removals.get(key, 0) + 1
+        with os.scandir(_cache_dir()) as listing:
+            stale = [entry.path for entry in listing if entry.name.startswith(f"{key}-") and entry.name.endswith(".db")]
+        for path in stale:
+            _remove(path)
+
+
+def _checksum(path: str, length: int) -> bytes:
+    digest = hashlib.blake2b(digest_size=CHECKSUM_BYTES)
+    with open(path, "rb") as source:
+        while length > 0 and (chunk := source.read(min(length, 1024 * 1024))):
+            digest.update(chunk)
+            length -= len(chunk)
+    return digest.digest()
+
+
+def _seal(path: str) -> None:
+    # SQLite ignores a trailing partial page, so the checksum can travel in the same file.
+    checksum = _checksum(path, os.path.getsize(path))
+    with open(path, "ab") as target:
+        target.write(checksum)
+        target.flush()
+        os.fsync(target.fileno())
+
+
+def _verify(path: str) -> None:
+    info = os.stat(path)
+    identity = (info.st_ino, info.st_size, info.st_mtime_ns)
+    if _verified.get(path) == identity:
+        return
+    body = info.st_size - CHECKSUM_BYTES
+    if body <= 0:
+        raise IndexDamaged()
+    with open(path, "rb") as source:
+        source.seek(body)
+        expected = source.read()
+    if _checksum(path, body) != expected:
+        raise IndexDamaged()
+    _verified[path] = identity
 
 
 def _chapters_from_master(path: str):
@@ -245,9 +310,11 @@ def _build_index(source: BookSource, master: Optional[str], target: str, cancel:
         if source.segments_count and (counts is None or counts != source.chapter_counts):
             _remove(temporary)
             _write_index(temporary, _chapters_from_segments(source), cancel)
-        with open(temporary, "rb") as built:
-            os.fsync(built.fileno())
-        os.replace(temporary, target)
+        _seal(temporary)
+        with _publish_lock:
+            if _removals.get(_book_key(source.user_id, source.book_id), 0) != source.removals:
+                raise BookRemoved()
+            os.replace(temporary, target)
     finally:
         _remove(temporary)
     _prune_cache(target)
@@ -289,6 +356,7 @@ async def _ensure_index(source: BookSource, cancel: threading.Event) -> str:
 
 
 def _scan_index(path: str, query: Query, limit: int, cancel: threading.Event) -> List[dict]:
+    _verify(path)
     hits: List[dict] = []
     conn = sqlite3.connect(f"file:{quote(path)}?mode=ro&immutable=1", uri=True, check_same_thread=False)
     try:
@@ -349,6 +417,7 @@ def _source_path(user_id: str, story: dict, filename) -> str:
 
 
 async def _load_source(user_id: str, book_id: str) -> BookSource:
+    removals = _removals.get(_book_key(user_id, book_id), 0)
     story = await _run_firestore("search.read_story", _read_doc, user_id, "stories", book_id)
     filename = story.get("filename")
     segments_count = _positive_int(story.get("segmentsCount"))
@@ -366,6 +435,7 @@ async def _load_source(user_id: str, book_id: str) -> BookSource:
         segments_count=segments_count,
         segment_version=_positive_int(story.get("segmentFormatVersion")),
         chapter_counts=story.get("chapterCounts") if segments_count else None,
+        removals=removals,
     )
 
 
@@ -373,7 +443,10 @@ async def _search_book(source: BookSource, query: Query, limit: int, cancel: thr
     path = await _ensure_index(source, cancel)
     try:
         return await asyncio.to_thread(_scan_index, path, query, limit, cancel)
-    except sqlite3.Error:
+    except SearchCancelled:
+        raise
+    except Exception as exc:
+        logger.warning("search_index_rebuild story_id=%s error=%s", source.book_id, type(exc).__name__)
         await asyncio.to_thread(_remove, path)
         path = await _ensure_index(source, cancel)
         return await asyncio.to_thread(_scan_index, path, query, limit, cancel)

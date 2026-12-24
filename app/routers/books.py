@@ -21,6 +21,7 @@ from app.core.config import (
     MAX_NEW_CONTENT_CHARS,
     SEGMENT_CHAPTER_SIZE,
     SEGMENT_FORMAT_VERSION,
+    content_search_enabled,
 )
 from app.core.database import db_admin, storage, firebase_admin_initialized, is_storage_not_found, firestore
 from app.core.security import (
@@ -1136,6 +1137,9 @@ async def delete_story_storage(request: Request, userId: str, storyId: str, file
                 db_admin.collection("users").document(userId).collection("stories").document(storyId).delete,
                 request_id=request_id,
             )
+        if content_search_enabled():
+            from app.services.search_service import forget_book
+            await asyncio.to_thread(forget_book, userId, storyId)
     return JSONResponse({"status": "ok"})
 
 
