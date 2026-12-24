@@ -1052,3 +1052,20 @@ def test_story_image_upload_still_stores_webp_for_a_genuine_caller(book_env, toc
     replaced = toc_client.put("/api/stories/u1/b1/images/img_abcdefgh", files={"file": ("c.webp", webp, "image/webp")})
     assert replaced.status_code == 200
     assert book_env.objects["users/u1/images/b1/img_abcdefgh"] == webp
+
+
+def test_legacy_source_cache_is_dropped_even_when_the_master_upload_reports_failure(book_env, tmp_path):
+    import os
+    from app.services import book_service, cache_service
+
+    def download(path):
+        with open(path, "w", encoding="utf-8") as target:
+            target.write("Chương 1\nbản cũ")
+
+    cached_path, _ = cache_service._get_or_download_legacy_source(download, "u-ack-test", "y.txt")
+    replacement = tmp_path / "new.txt"
+    replacement.write_text("Chương 1\nbản mới", encoding="utf-8")
+    book_env.fail("users/u-ack-test/files/y.txt")
+    with pytest.raises(RuntimeError):
+        book_service._upload_master(book_env.blob("users/u-ack-test/files/y.txt"), str(replacement), "u-ack-test", "y.txt")
+    assert not os.path.exists(cached_path)

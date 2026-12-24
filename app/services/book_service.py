@@ -143,8 +143,11 @@ async def _clear_dirty(user_id: str, book_id: str, request_id: Optional[str] = N
 
 
 def _upload_master(blob, file_path: str, user_id: str, filename: str) -> None:
-    blob.upload_from_filename(file_path)
-    _invalidate_legacy_source_cache(user_id, filename)
+    try:
+        blob.upload_from_filename(file_path)
+    finally:
+        # The master may have landed even though the call raised, so the cached copy is stale either way.
+        _invalidate_legacy_source_cache(user_id, filename)
 
 
 def _build_and_upload_segment(blob, chapters: List[dict]) -> List[int]:
