@@ -1137,3 +1137,17 @@ def test_stale_chapter_total_on_a_dirty_book_repairs_then_conflicts_once(book_en
     assert book_env.docs["users", "u1", "stories", book].get("dirtyOp") is None
     asyncio.run(book_service.delete_book_chapters("u1", book, f"{book}.txt", [0], expected_total=261))
     assert book_env.docs["users", "u1", "stories", book]["totalChapters"] == 260
+
+
+def test_migration_clears_a_stale_dirty_marker(book_env):
+    import asyncio
+    from app.services import book_service
+
+    book_env.put("users/u1/files/old.txt", _book_master(260))
+    book_env.docs["users", "u1", "stories", "old"] = {
+        "title": "old", "filename": "old.txt", "dirtyOp": "rewrite", "dirtyTotal": None, "dirtyDigest": None,
+    }
+    asyncio.run(book_service.migrate_legacy_book_to_segments("u1", "old", "old.txt"))
+    doc = book_env.docs["users", "u1", "stories", "old"]
+    assert doc["isSegmented"] is True and doc["segmentationState"] == "ready"
+    assert doc.get("dirtyOp") is None

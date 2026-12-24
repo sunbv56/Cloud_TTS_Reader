@@ -458,7 +458,11 @@ async def migrate_legacy_book_to_segments(
                     raise ValueError("No readable chapters found")
                 await persist_book_segments(
                     user_id, story_id, filename.replace(".txt", ""), chapters,
-                    request_id=request_id, extra_metadata={"segmentationState": "ready"},
+                    request_id=request_id,
+                    extra_metadata={
+                        "segmentationState": "ready",
+                        "dirtyOp": None, "dirtyTotal": None, "dirtyDigest": None,
+                    },
                 )
             except Exception:
                 logger.exception("legacy_migration_failed story_id=%s", story_id)
