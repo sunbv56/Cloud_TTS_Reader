@@ -5968,11 +5968,81 @@ function setupDragAndDrop() {
 
 setupDragAndDrop();
 
+// Keeps Bluetooth TWS speakers from engaging their silence noise-gate between chunks.
+// Broadband noise at ~-60 dBFS peak (-65 dBFS RMS) survives SBC/AAC filters while staying inaudible.
+const BT_KEEPALIVE = {
+    ctx: null,
+    buffer: null,
+    source: null,
+    gain: null,
+    start() {
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            if (!this.ctx) {
+                this.ctx = new AudioCtx();
+            }
+            if (this.ctx.state !== 'running') {
+                this.ctx.resume().catch(() => {});
+            }
+            if (this.source) return;
+            if (!this.buffer) {
+                const length = this.ctx.sampleRate;
+                const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
+                const data = buffer.getChannelData(0);
+                const fade = Math.min(256, length >> 2);
+                for (let i = 0; i < length; i++) {
+                    const env = i < fade ? i / fade : (i >= length - fade ? (length - i) / fade : 1);
+                    data[i] = (Math.random() * 2 - 1) * env;
+                }
+                this.buffer = buffer;
+            }
+            const source = this.ctx.createBufferSource();
+            source.buffer = this.buffer;
+            source.loop = true;
+            const gain = this.ctx.createGain();
+            gain.gain.value = 0.001;
+            source.connect(gain);
+            gain.connect(this.ctx.destination);
+            source.start();
+            this.source = source;
+            this.gain = gain;
+        } catch {
+            // Ignore autoplay/Web Audio restrictions; TTS playback continues unaffected.
+        }
+    },
+    stop() {
+        try {
+            if (this.source) {
+                this.source.stop();
+                this.source.disconnect();
+                this.source = null;
+            }
+            if (this.gain) {
+                this.gain.disconnect();
+                this.gain = null;
+            }
+            if (this.ctx && this.ctx.state === 'running') {
+                this.ctx.suspend().catch(() => {});
+            }
+        } catch {
+            this.source = null;
+            this.gain = null;
+        }
+    }
+};
+
 // Rings, "Nghe tiếp" and the player art follow playback.
 audio.addEventListener('play', updateLibraryHighlight);
 audio.addEventListener('pause', updateLibraryHighlight);
 audio.addEventListener('play', syncTOCNowLabels);
 audio.addEventListener('pause', syncTOCNowLabels);
+audio.addEventListener('play', () => BT_KEEPALIVE.start());
+audio.addEventListener('playing', () => BT_KEEPALIVE.start());
+audio.addEventListener('pause', () => BT_KEEPALIVE.stop());
+audio.addEventListener('ended', () => BT_KEEPALIVE.stop());
+audio.addEventListener('emptied', () => BT_KEEPALIVE.stop());
+window.addEventListener('pagehide', () => BT_KEEPALIVE.stop());
 
 // Between the click and the first chapter: a skeleton for the chosen book
 // instead of the "pick a book" empty state, and its title in the console.
