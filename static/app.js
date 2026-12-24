@@ -5969,11 +5969,10 @@ function setupDragAndDrop() {
 setupDragAndDrop();
 
 // Keeps Bluetooth TWS speakers from engaging their silence noise-gate between chunks.
-// Broadband noise at ~-60 dBFS peak (-65 dBFS RMS) survives SBC/AAC filters while staying inaudible.
+// A 25 Hz pure sine at ~-62 dBFS sits below small-speaker roll-off (no hiss/buzz) while staying inside SBC/AAC passband.
 const BT_KEEPALIVE = {
     ctx: null,
-    buffer: null,
-    source: null,
+    osc: null,
     gain: null,
     start() {
         try {
@@ -5985,27 +5984,16 @@ const BT_KEEPALIVE = {
             if (this.ctx.state !== 'running') {
                 this.ctx.resume().catch(() => {});
             }
-            if (this.source) return;
-            if (!this.buffer) {
-                const length = this.ctx.sampleRate;
-                const buffer = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
-                const data = buffer.getChannelData(0);
-                const fade = Math.min(256, length >> 2);
-                for (let i = 0; i < length; i++) {
-                    const env = i < fade ? i / fade : (i >= length - fade ? (length - i) / fade : 1);
-                    data[i] = (Math.random() * 2 - 1) * env;
-                }
-                this.buffer = buffer;
-            }
-            const source = this.ctx.createBufferSource();
-            source.buffer = this.buffer;
-            source.loop = true;
+            if (this.osc) return;
+            const osc = this.ctx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.value = 25;
             const gain = this.ctx.createGain();
-            gain.gain.value = 0.001;
-            source.connect(gain);
+            gain.gain.value = 0.0008;
+            osc.connect(gain);
             gain.connect(this.ctx.destination);
-            source.start();
-            this.source = source;
+            osc.start();
+            this.osc = osc;
             this.gain = gain;
         } catch {
             // Ignore autoplay/Web Audio restrictions; TTS playback continues unaffected.
@@ -6013,10 +6001,10 @@ const BT_KEEPALIVE = {
     },
     stop() {
         try {
-            if (this.source) {
-                this.source.stop();
-                this.source.disconnect();
-                this.source = null;
+            if (this.osc) {
+                this.osc.stop();
+                this.osc.disconnect();
+                this.osc = null;
             }
             if (this.gain) {
                 this.gain.disconnect();
@@ -6026,7 +6014,7 @@ const BT_KEEPALIVE = {
                 this.ctx.suspend().catch(() => {});
             }
         } catch {
-            this.source = null;
+            this.osc = null;
             this.gain = null;
         }
     }
