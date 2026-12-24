@@ -1005,3 +1005,33 @@ def test_append_refuses_the_fast_path_when_the_tail_segment_disagrees(book_env, 
         "u1", book, f"{book}.txt", blob, additions, str(tmp_path / "master.txt")
     ))
     assert result is None and book_env.uploads == []
+
+
+def test_reconstructing_text_refuses_a_missing_segment(book_env):
+    from app.parsers import MissingSegmentError, reconstruct_text_from_segments
+    book_env.put("users/u1/stories/b1/segments/v2/seg_0.json", '[{"title": "Chương 1", "sentences": ["abc"]}]')
+    with pytest.raises(MissingSegmentError):
+        reconstruct_text_from_segments("u1", "b1", 2, 2)
+
+
+def test_cancelled_storage_call_finishes_before_its_caller_gives_up():
+    import asyncio
+    import threading
+    from app.services import cache_service
+
+    gate, finished = threading.Event(), []
+
+    def slow():
+        gate.wait(5)
+        finished.append(1)
+
+    async def scenario():
+        task = asyncio.create_task(cache_service._run_storage("test.slow", slow))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        threading.Timer(0.2, gate.set).start()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return list(finished)
+
+    assert asyncio.run(scenario()) == [1]
