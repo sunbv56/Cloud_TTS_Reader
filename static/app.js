@@ -212,6 +212,7 @@ const ACCOUNT_SPEED_STATE = {
 };
 
 function normalizeReadingSpeed(value) {
+    if (value === null || value === undefined || value === '') return null;
     const num = Number(value);
     if (!Number.isFinite(num)) return null;
     return Math.round(Math.max(MIN_READING_SPEED, Math.min(MAX_READING_SPEED, num)) * 100) / 100;
@@ -253,6 +254,7 @@ function applySpeedToUI(speed) {
 function resetAccountSpeedState() {
     ACCOUNT_SPEED_STATE.seq += 1;
     ACCOUNT_SPEED_STATE.dirtyUid = null;
+    ACCOUNT_SPEED_STATE.saveChain = Promise.resolve();
     if (ACCOUNT_SPEED_STATE.timer) {
         clearTimeout(ACCOUNT_SPEED_STATE.timer);
         ACCOUNT_SPEED_STATE.timer = null;
@@ -264,7 +266,7 @@ function resetAccountSpeedState() {
 
 async function saveAccountSpeedNow(uid, speed) {
     const normalized = normalizeReadingSpeed(speed);
-    if (!uid || normalized === null) return false;
+    if (!uid || normalized === null || STATE.user?.uid !== uid) return false;
     try {
         const res = await authFetch(`/api/users/${encodeURIComponent(uid)}/settings`, {
             method: 'PUT',
@@ -275,7 +277,6 @@ async function saveAccountSpeedNow(uid, speed) {
             console.warn('[Settings] Failed to save account speed:', res.status);
             return false;
         }
-        writeCachedAccountSpeed(uid, normalized);
         if (ACCOUNT_SPEED_STATE.dirtyUid === uid && STATE.settings.speed === normalized) {
             ACCOUNT_SPEED_STATE.dirtyUid = null;
         }
@@ -313,7 +314,9 @@ async function flushAccountSpeedSave(uid = STATE.user?.uid) {
     if (!uid || ACCOUNT_SPEED_STATE.dirtyUid !== uid) return;
     const speed = normalizeReadingSpeed(STATE.settings.speed);
     if (speed === null) return;
-    await saveAccountSpeedNow(uid, speed);
+    ACCOUNT_SPEED_STATE.saveChain = ACCOUNT_SPEED_STATE.saveChain
+        .then(() => ACCOUNT_SPEED_STATE.dirtyUid === uid && saveAccountSpeedNow(uid, speed));
+    await ACCOUNT_SPEED_STATE.saveChain;
 }
 
 async function loadAccountSpeed(uid) {

@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.core.database import db_admin, firestore
-from app.core.security import _authorization_error_async
+from app.core.security import _authorization_error_async, _request_id
 from app.services.cache_service import _run_firestore
 
 router = APIRouter(tags=["UserSettings"])
@@ -39,10 +39,6 @@ def _settings_doc_ref(user_id: str):
         .collection("settings")
         .document("reader")
     )
-
-
-def _request_id(request: Request) -> str:
-    return request.headers.get("x-request-id", "")
 
 
 @router.get("/api/users/{userId}/settings")
