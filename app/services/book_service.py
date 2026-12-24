@@ -543,7 +543,12 @@ async def _try_append_segmented_chapters(
         pct = 35 + int((completed_uploads / max(1, total_uploads)) * 15)
         _report_progress(on_progress, pct, f"Đang lưu phân đoạn {completed_uploads}/{total_uploads}...")
 
-    await asyncio.gather(*(_upload_one(idx, items) for idx, items in segments_to_upload))
+    outcomes = await asyncio.gather(
+        *(_upload_one(idx, items) for idx, items in segments_to_upload), return_exceptions=True
+    )
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
 
     all_counts = existing_counts + new_counts
     all_titles = existing_titles + [item["title"] for item in new_items]

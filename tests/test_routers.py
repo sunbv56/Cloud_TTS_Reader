@@ -481,6 +481,7 @@ class _BookBackend:
     def __init__(self):
         self.docs, self.objects, self.failing, self.uploads = {}, {}, {}, []
         self.broken_reads = set()
+        self.gates, self.stored = {}, []
 
     def collection(self, name):
         return _BookRef(self, (name,))
@@ -567,9 +568,13 @@ class _BookBlob:
 
     def _store(self, payload):
         self.backend.uploads.append(self.path)
+        for fragment, gate in self.backend.gates.items():
+            if fragment in self.path:
+                gate.wait(5)
         if self.backend.should_fail(self.path):
             raise RuntimeError(f"upload failed: {self.path}")
         self.backend.objects[self.path] = payload
+        self.backend.stored.append(self.path)
 
     def delete(self):
         self.backend.objects.pop(self.path, None)
@@ -738,3 +743,27 @@ def test_a_different_append_after_a_failed_one_is_still_applied(book_env):
 
     result, error = asyncio.run(book_service.append_prepared_chapters("u1", book, f"{book}.txt", second))
     assert error is None and result["totalChapters"] == 262
+
+
+def test_failed_append_waits_for_its_other_segment_uploads(book_env):
+    import asyncio
+    import threading
+    from app.services import book_service
+    from app.services.cache_service import book_lock
+
+    book = _seed_book(book_env, 260)
+    gate = threading.Event()
+    threading.Timer(0.3, gate.set).start()
+    book_env.gates[f"stories/{book}/segments/v2/seg_6.json"] = gate
+    book_env.fail(f"stories/{book}/segments/v2/seg_5.json")
+    additions = [{"title": f"Mới {n}", "content": f"Mới {n}\n\nNội dung {n}."} for n in range(60)]
+
+    async def append_and_inspect():
+        with pytest.raises(RuntimeError):
+            await book_service.append_prepared_chapters("u1", book, f"{book}.txt", additions)
+        return (
+            f"users/u1/stories/{book}/segments/v2/seg_6.json" in book_env.stored,
+            book_lock("u1", book).locked(),
+        )
+
+    assert asyncio.run(append_and_inspect()) == (True, False)
