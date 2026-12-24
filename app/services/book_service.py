@@ -3,6 +3,7 @@ import os
 import json
 import time
 import asyncio
+import hashlib
 import tempfile
 import logging
 from contextlib import asynccontextmanager
@@ -460,6 +461,11 @@ def _append_canonical_text(file_path: str, chapters: List[dict]) -> None:
             target.write((chapter.get("content") or "").strip())
 
 
+def _additions_digest(additions: List[dict]) -> str:
+    payload = json.dumps([[item["title"], item["content"]] for item in additions], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _master_is_utf8(file_path: str) -> bool:
     """Appending UTF-8 bytes to any other encoding would corrupt the master, so those books are rewritten."""
     try:
@@ -513,7 +519,9 @@ async def _try_append_segmented_chapters(
     await _run_storage("storage.download_master", blob.download_to_filename, tmp_path, request_id=request_id)
     if not await _run_blocking("check_master_encoding", _master_is_utf8, tmp_path, request_id=request_id):
         return None
-    await _set_dirty(user_id, book_id, "append", old_total + len(additions), None, request_id=request_id)
+    await _set_dirty(
+        user_id, book_id, "append", old_total + len(additions), _additions_digest(additions), request_id=request_id
+    )
     await _run_blocking("append_canonical_text", _append_canonical_text, tmp_path, additions, request_id=request_id)
     _report_progress(on_progress, 32, "Đang tải tệp gốc đã nối lên cloud...")
     await _run_storage(
@@ -603,10 +611,20 @@ async def append_prepared_chapters(
             chapters = await _run_blocking(
                 "parse_existing_book", parse_chapters_from_file, tmp_path, request_id=request_id
             )
-            chapters.extend(additions)
+            digest = _additions_digest(additions)
+            meta = await _read_story_meta(user_id, book_id, request_id)
+            # A failed attempt that reached the master has already appended these chapters; repair instead of repeating it.
+            already_appended = (
+                meta.get("dirtyOp") == "append"
+                and meta.get("dirtyDigest") == digest
+                and meta.get("dirtyTotal") == len(chapters)
+            )
+            if not already_appended:
+                chapters.extend(additions)
             _, segments_count = await _rewrite_book(
                 user_id, book_id, filename, blob, tmp_path, chapters,
                 request_id=request_id, on_progress=on_progress,
+                pending=("append", len(chapters), digest),
             )
         return {
             "ok": True,

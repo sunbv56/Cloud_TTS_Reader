@@ -705,3 +705,36 @@ def test_append_to_utf16_master_rewrites_it_as_utf8(book_env):
     master = book_env.text(f"users/u1/files/{book}.txt")
     assert [chapter["title"] for chapter in parse_chapters_from_text(master)][-1] == "Thêm mới"
     assert len(parse_chapters_from_text(master)) == 261
+
+
+def test_retrying_a_failed_append_does_not_duplicate_chapters(book_env):
+    import asyncio
+    from app.parsers import parse_chapters_from_text
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    additions = [{"title": "Thêm mới", "content": "Thêm mới\n\nNội dung thêm."}]
+    book_env.fail(f"stories/{book}/segments/v2/seg_5.json")
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.append_prepared_chapters("u1", book, f"{book}.txt", additions))
+
+    result, error = asyncio.run(book_service.append_prepared_chapters("u1", book, f"{book}.txt", additions))
+    assert error is None and result["totalChapters"] == 261
+    assert len(parse_chapters_from_text(book_env.text(f"users/u1/files/{book}.txt"))) == 261
+    assert book_env.docs["users", "u1", "stories", book]["totalChapters"] == 261
+    assert book_env.docs["users", "u1", "stories", book].get("dirtyOp") is None
+
+
+def test_a_different_append_after_a_failed_one_is_still_applied(book_env):
+    import asyncio
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    first = [{"title": "Một", "content": "Một\n\nNội dung một."}]
+    second = [{"title": "Hai", "content": "Hai\n\nNội dung hai."}]
+    book_env.fail(f"stories/{book}/segments/v2/seg_5.json")
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.append_prepared_chapters("u1", book, f"{book}.txt", first))
+
+    result, error = asyncio.run(book_service.append_prepared_chapters("u1", book, f"{book}.txt", second))
+    assert error is None and result["totalChapters"] == 262
