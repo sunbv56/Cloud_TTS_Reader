@@ -690,3 +690,18 @@ def test_stale_toc_is_neither_served_nor_cached_while_a_write_is_pending(book_en
     response = toc_client.get(f"/api/stories/u1/{book}/toc")
     assert response.status_code == 200 and response.json()["titles"][5] == "Tiêu đề mới"
     assert book_env.text(f"users/u1/stories/{book}/toc.json") == stale
+
+
+def test_append_to_utf16_master_rewrites_it_as_utf8(book_env):
+    import asyncio
+    from app.parsers import parse_chapters_from_text
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    book_env.objects[f"users/u1/files/{book}.txt"] = _book_master(260).encode("utf-16")
+    additions = [{"title": "Thêm mới", "content": "Thêm mới\n\nNội dung thêm."}]
+    result, error = asyncio.run(book_service.append_prepared_chapters("u1", book, f"{book}.txt", additions))
+    assert error is None and result["totalChapters"] == 261
+    master = book_env.text(f"users/u1/files/{book}.txt")
+    assert [chapter["title"] for chapter in parse_chapters_from_text(master)][-1] == "Thêm mới"
+    assert len(parse_chapters_from_text(master)) == 261

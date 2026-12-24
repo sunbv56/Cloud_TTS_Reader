@@ -14,6 +14,7 @@ from app.core.config import (
     SEGMENT_CHAPTER_SIZE,
     SEGMENT_FORMAT_VERSION,
 )
+from app.parsers.base import detect_text_encoding
 from app.parsers import (
     UNTITLED_CHAPTER,
     parse_chapters_from_file,
@@ -459,6 +460,14 @@ def _append_canonical_text(file_path: str, chapters: List[dict]) -> None:
             target.write((chapter.get("content") or "").strip())
 
 
+def _master_is_utf8(file_path: str) -> bool:
+    """Appending UTF-8 bytes to any other encoding would corrupt the master, so those books are rewritten."""
+    try:
+        return detect_text_encoding(file_path) in ("utf-8", "utf-8-sig")
+    except UnicodeDecodeError:
+        return False
+
+
 def _report_progress(on_progress, percent: int, message: str) -> None:
     if on_progress:
         try:
@@ -502,6 +511,8 @@ async def _try_append_segmented_chapters(
 
     _report_progress(on_progress, 24, "Đang tải tệp gốc để nối chương...")
     await _run_storage("storage.download_master", blob.download_to_filename, tmp_path, request_id=request_id)
+    if not await _run_blocking("check_master_encoding", _master_is_utf8, tmp_path, request_id=request_id):
+        return None
     await _set_dirty(user_id, book_id, "append", old_total + len(additions), None, request_id=request_id)
     await _run_blocking("append_canonical_text", _append_canonical_text, tmp_path, additions, request_id=request_id)
     _report_progress(on_progress, 32, "Đang tải tệp gốc đã nối lên cloud...")
