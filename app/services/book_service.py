@@ -111,12 +111,32 @@ def _upload_json_blob(blob, payload: list):
 
 def write_toc_cache(user_id: str, story_id: str, chapters: List[dict], counts: List[int]) -> None:
     """Rewrite toc.json after a chapter edit; /toc serves this file before metadata."""
-    try:
-        titles = [chap.get("title") or f"Chương {idx + 1}" for idx, chap in enumerate(chapters)]
-        blob = storage.bucket().blob(toc_blob_path(user_id, story_id))
-        _upload_json_blob(blob, {"titles": titles, "counts": list(counts)})
-    except Exception as exc:
-        logger.warning("toc_cache_refresh_failed story_id=%s error=%s", story_id, exc)
+    titles = [chap.get("title") or f"Chương {idx + 1}" for idx, chap in enumerate(chapters)]
+    blob = storage.bucket().blob(toc_blob_path(user_id, story_id))
+    _upload_json_blob(blob, {"titles": titles, "counts": list(counts)})
+
+
+async def _read_story_meta(user_id: str, book_id: str, request_id: Optional[str] = None) -> dict:
+    doc = await _run_firestore("read_story_metadata", _story_ref(user_id, book_id).get, request_id=request_id)
+    return (doc.to_dict() or {}) if doc.exists else {}
+
+
+async def _set_dirty(
+    user_id: str, book_id: str, op: str, total: Optional[int] = None,
+    digest: Optional[str] = None, request_id: Optional[str] = None,
+) -> None:
+    """Mark the book unfinished before its master moves; a failed write leaves this for the next mutation to repair."""
+    await _run_firestore(
+        "mark_book_dirty", _story_ref(user_id, book_id).set,
+        {"dirtyOp": op, "dirtyTotal": total, "dirtyDigest": digest}, merge=True, request_id=request_id,
+    )
+
+
+async def _clear_dirty(user_id: str, book_id: str, request_id: Optional[str] = None) -> None:
+    await _run_firestore(
+        "clear_book_dirty", _story_ref(user_id, book_id).set,
+        {"dirtyOp": None, "dirtyTotal": None, "dirtyDigest": None}, merge=True, request_id=request_id,
+    )
 
 
 def _upload_master(blob, file_path: str, user_id: str, filename: str) -> None:
@@ -182,8 +202,10 @@ async def _rewrite_book(
     chapters: List[dict],
     request_id: Optional[str] = None,
     on_progress=None,
+    pending: Tuple[str, Optional[int], Optional[str]] = ("rewrite", None, None),
 ) -> Tuple[List[int], int]:
     """Replace master file, segments, metadata and TOC; returns (chapter counts, segments count)."""
+    await _set_dirty(user_id, book_id, *pending, request_id=request_id)
     await _run_blocking("write_canonical_text", write_canonical_text, tmp_path, chapters, request_id=request_id)
     _report_progress(on_progress, 32, "Đang tải tệp gốc đã nối lên cloud...")
     await _run_storage(
@@ -216,6 +238,7 @@ async def _rewrite_book(
     await _run_storage(
         "storage.upload_toc", write_toc_cache, user_id, book_id, chapters, chapter_counts, request_id=request_id
     )
+    await _clear_dirty(user_id, book_id, request_id)
     return chapter_counts, segments_count
 
 
@@ -275,12 +298,12 @@ async def read_book_chapter(
 async def _read_segment_layout(
     user_id: str, book_id: str, request_id: Optional[str] = None
 ) -> Optional[Tuple[List[str], List[int]]]:
-    """(titles, counts) of a v2-segmented story, or None unless metadata and toc.json agree."""
-    doc = await _run_firestore("read_story_metadata", _story_ref(user_id, book_id).get, request_id=request_id)
-    meta = (doc.to_dict() or {}) if doc.exists else {}
+    """(titles, counts) of a v2-segmented story, or None unless metadata and toc.json agree and no write is pending."""
+    meta = await _read_story_meta(user_id, book_id, request_id)
     counts = meta.get("chapterCounts")
     if (
-        not meta.get("isSegmented")
+        meta.get("dirtyOp")
+        or not meta.get("isSegmented")
         or meta.get("segmentFormatVersion") != SEGMENT_FORMAT_VERSION
         or meta.get("segmentSize") != SEGMENT_CHAPTER_SIZE
         or not isinstance(counts, list)
@@ -322,6 +345,7 @@ async def _try_update_segment(
     if len(titles) != len(old_titles) or others(titles) != others(old_titles) or others(counts) != others(old_counts):
         return False
 
+    await _set_dirty(user_id, book_id, "edit", request_id=request_id)
     await _run_blocking("write_canonical_text", write_canonical_text, tmp_path, chapters, request_id=request_id)
     await _run_storage(
         "storage.upload_master", _upload_master, blob, tmp_path, user_id, filename, request_id=request_id
@@ -342,6 +366,7 @@ async def _try_update_segment(
     await _run_storage(
         "storage.upload_toc", write_toc_cache, user_id, book_id, chapters, counts, request_id=request_id
     )
+    await _clear_dirty(user_id, book_id, request_id)
     return True
 
 
@@ -477,6 +502,7 @@ async def _try_append_segmented_chapters(
 
     _report_progress(on_progress, 24, "Đang tải tệp gốc để nối chương...")
     await _run_storage("storage.download_master", blob.download_to_filename, tmp_path, request_id=request_id)
+    await _set_dirty(user_id, book_id, "append", old_total + len(additions), None, request_id=request_id)
     await _run_blocking("append_canonical_text", _append_canonical_text, tmp_path, additions, request_id=request_id)
     _report_progress(on_progress, 32, "Đang tải tệp gốc đã nối lên cloud...")
     await _run_storage(
@@ -528,6 +554,7 @@ async def _try_append_segmented_chapters(
         {"titles": all_titles, "counts": all_counts},
         request_id=request_id,
     )
+    await _clear_dirty(user_id, book_id, request_id)
     return {
         "ok": True,
         "bookId": book_id,

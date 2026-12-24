@@ -473,3 +473,164 @@ def test_search_running_during_delete_leaves_no_index(search_env, monkeypatch):
     monkeypatch.setattr(search_service, "_seal", delete_then_seal)
     assert search_env.run("kho bau", "b")["failedBooks"] == ["b"]
     assert list(search_env.cache_dir.iterdir()) == []
+
+
+class _BookBackend:
+    """In-memory Firestore and Storage for book-write tests; `failing` maps a path fragment to uploads left to fail."""
+
+    def __init__(self):
+        self.docs, self.objects, self.failing, self.uploads = {}, {}, {}, []
+
+    def collection(self, name):
+        return _BookRef(self, (name,))
+
+    def bucket(self):
+        return self
+
+    def blob(self, path):
+        return _BookBlob(self, path)
+
+    def delete_prefix(self, prefix):
+        for path in [path for path in self.objects if path.startswith(prefix)]:
+            del self.objects[path]
+
+    def put(self, path, text):
+        self.objects[path] = text.encode("utf-8")
+
+    def text(self, path):
+        return self.objects[path].decode("utf-8")
+
+    def fail(self, fragment, times=1):
+        self.failing[fragment] = times
+
+    def should_fail(self, path):
+        for fragment, times in list(self.failing.items()):
+            if fragment in path and times:
+                self.failing[fragment] = times - 1
+                return True
+        return False
+
+
+class _BookRef:
+    def __init__(self, backend, path):
+        self.backend, self.path = backend, path
+
+    def document(self, name):
+        return _BookRef(self.backend, self.path + (name,))
+
+    collection = document
+
+    def get(self):
+        from app.core.google_lite import DocumentSnapshot
+        data = self.backend.docs.get(self.path)
+        return DocumentSnapshot(dict(data) if data is not None else None)
+
+    def set(self, data, merge=False):
+        current = self.backend.docs.get(self.path, {}) if merge else {}
+        self.backend.docs[self.path] = {**current, **data}
+
+    def delete(self):
+        self.backend.docs.pop(self.path, None)
+
+
+class _BookBlob:
+    def __init__(self, backend, path):
+        self.backend, self.path = backend, path
+
+    def exists(self):
+        return self.path in self.backend.objects
+
+    def _payload(self):
+        if self.path not in self.backend.objects:
+            raise NotFound(self.path)
+        return self.backend.objects[self.path]
+
+    def download_as_text(self):
+        return self._payload().decode("utf-8")
+
+    def download_as_bytes(self):
+        return self._payload()
+
+    def download_to_filename(self, filename):
+        with open(filename, "wb") as target:
+            target.write(self._payload())
+
+    def upload_from_filename(self, filename, content_type=None):
+        with open(filename, "rb") as source:
+            self._store(source.read())
+
+    def upload_from_string(self, data, content_type=None):
+        self._store(data.encode("utf-8") if isinstance(data, str) else data)
+
+    def _store(self, payload):
+        self.backend.uploads.append(self.path)
+        if self.backend.should_fail(self.path):
+            raise RuntimeError(f"upload failed: {self.path}")
+        self.backend.objects[self.path] = payload
+
+    def delete(self):
+        self.backend.objects.pop(self.path, None)
+
+
+def _chapter_text(number, body=None):
+    return f"Chương {number}\n\n{body or f'Nội dung chương {number}.'}"
+
+
+def _book_master(count):
+    return "\n\n===\n\n".join(_chapter_text(number) for number in range(1, count + 1))
+
+
+@pytest.fixture
+def book_env(monkeypatch):
+    from app.services import book_service
+
+    backend = _BookBackend()
+    monkeypatch.setattr(book_service, "storage", backend)
+    monkeypatch.setattr(book_service, "db_admin", backend)
+    return backend
+
+
+def _seed_book(backend, count, book="b1"):
+    """Store a book with `count` chapters and let a no-op delete write its segments, metadata and TOC."""
+    import asyncio
+    from app.services import book_service
+
+    backend.put(f"users/u1/files/{book}.txt", _book_master(count))
+    backend.docs["users", "u1", "stories", book] = {"title": book, "filename": f"{book}.txt", "updatedAt": "1"}
+    asyncio.run(book_service.delete_book_chapters("u1", book, f"{book}.txt", []))
+    backend.uploads.clear()
+    return book
+
+
+def _segment_titles(backend, book, segment):
+    import json
+    return [item["title"] for item in json.loads(backend.text(f"users/u1/stories/{book}/segments/v2/seg_{segment}.json"))]
+
+
+def test_failed_segment_write_is_repaired_by_the_next_edit(book_env):
+    import asyncio
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    book_env.fail(f"stories/{book}/segments/v2/seg_0.json")
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.update_book_chapter("u1", book, f"{book}.txt", 5, _chapter_text(6, "Sửa rồi.")))
+
+    asyncio.run(book_service.update_book_chapter("u1", book, f"{book}.txt", 120, _chapter_text(121, "Sửa khác.")))
+
+    segment_zero = book_env.text(f"users/u1/stories/{book}/segments/v2/seg_0.json")
+    assert "Sửa rồi." in segment_zero
+    assert "Sửa khác." in book_env.text(f"users/u1/stories/{book}/segments/v2/seg_2.json")
+    assert "Sửa rồi." in book_env.text(f"users/u1/files/{book}.txt")
+    assert book_env.docs["users", "u1", "stories", book].get("dirtyOp") is None
+
+
+def test_failed_toc_write_is_not_reported_as_success(book_env):
+    import asyncio
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    book_env.fail(f"stories/{book}/toc.json")
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.update_book_chapter("u1", book, f"{book}.txt", 5, _chapter_text(6, "Đổi tiêu đề")))
+    assert book_env.docs["users", "u1", "stories", book].get("dirtyOp")
