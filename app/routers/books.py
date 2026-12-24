@@ -1045,24 +1045,31 @@ async def _save_image_object(request: Request, userId: str, storyId: str, imageI
 
 
 @router.post("/api/stories/{userId}/{storyId}/images")
-async def upload_story_image(
-    request: Request,
-    userId: str,
-    storyId: str,
-    imageId: str = Form(...),
-    file: UploadFile = File(...),
-):
+async def upload_story_image(request: Request, userId: str, storyId: str):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    form = await _read_import_form(request, MAX_IMAGE_BYTES)
+    if isinstance(form, JSONResponse):
+        return form
+    imageId = str(form.get("imageId") or "")
+    file = form.get("file")
+    if not imageId or not isinstance(file, FormUploadFile):
+        return JSONResponse({"error": "imageId and file are required"}, status_code=400)
     return await _save_image_object(request, userId, storyId, imageId, file)
 
 
 @router.put("/api/stories/{userId}/{storyId}/images/{imageId}")
-async def replace_story_image(
-    request: Request,
-    userId: str,
-    storyId: str,
-    imageId: str,
-    file: UploadFile = File(...),
-):
+async def replace_story_image(request: Request, userId: str, storyId: str, imageId: str):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    form = await _read_import_form(request, MAX_IMAGE_BYTES)
+    if isinstance(form, JSONResponse):
+        return form
+    file = form.get("file")
+    if not isinstance(file, FormUploadFile):
+        return JSONResponse({"error": "file is required"}, status_code=400)
     return await _save_image_object(request, userId, storyId, imageId, file)
 
 

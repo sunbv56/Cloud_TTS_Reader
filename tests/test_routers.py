@@ -845,6 +845,8 @@ _BODY_ROUTES = [
     ("PUT", "/api/stories/u1/b1/images/manifest", [("content-type", "application/json")]),
     ("POST", "/api/upload-story", [("content-type", "multipart/form-data; boundary=x")]),
     ("POST", "/api/parse-import", [("content-type", "multipart/form-data; boundary=x")]),
+    ("POST", "/api/stories/u1/b1/images", [("content-type", "multipart/form-data; boundary=x")]),
+    ("PUT", "/api/stories/u1/b1/images/img1", [("content-type", "multipart/form-data; boundary=x")]),
 ]
 
 
@@ -1035,3 +1037,18 @@ def test_cancelled_storage_call_finishes_before_its_caller_gives_up():
         return list(finished)
 
     assert asyncio.run(scenario()) == [1]
+
+
+def test_story_image_upload_still_stores_webp_for_a_genuine_caller(book_env, toc_client, monkeypatch):
+    from app.core import security
+
+    async def permit(request, user_id):
+        return None
+
+    monkeypatch.setattr(security, "_authorization_error_async", permit)
+    webp = b"RIFF0000WEBPVP8 "
+    posted = toc_client.post("/api/stories/u1/b1/images", data={"imageId": "img_abcdefgh"}, files={"file": ("c.webp", webp, "image/webp")})
+    assert posted.status_code == 200
+    replaced = toc_client.put("/api/stories/u1/b1/images/img_abcdefgh", files={"file": ("c.webp", webp, "image/webp")})
+    assert replaced.status_code == 200
+    assert book_env.objects["users/u1/images/b1/img_abcdefgh"] == webp
