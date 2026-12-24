@@ -110,23 +110,6 @@ async def _authorization_error_async(request: Request, user_id: str):
     return await asyncio.to_thread(_authorization_error, request, user_id)
 
 
-def _verify_export_owner(request: Request, user_id: str):
-    """Verify the Firebase ID token when the export endpoint is called."""
-    authorization = request.headers.get("authorization", "")
-    if not authorization.lower().startswith("bearer "):
-        return JSONResponse({"error": "Authentication required"}, status_code=401)
-    try:
-        token = authorization.split(" ", 1)[1].strip()
-        decoded = auth.verify_id_token(
-            token, clock_skew_seconds=FIREBASE_CLOCK_SKEW_SECONDS
-        )
-        if decoded.get("uid") != user_id:
-            return JSONResponse({"error": "Forbidden"}, status_code=403)
-    except Exception:
-        return JSONResponse({"error": "Invalid or expired authentication token"}, status_code=401)
-    return None
-
-
 def _serialized_import_route(route):
     """Return 429 instead of queueing another RAM-heavy import in the proxy."""
     @wraps(route)
