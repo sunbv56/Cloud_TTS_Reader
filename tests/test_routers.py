@@ -767,3 +767,28 @@ def test_failed_append_waits_for_its_other_segment_uploads(book_env):
         )
 
     assert asyncio.run(append_and_inspect()) == (True, False)
+
+
+def test_retried_delete_with_a_stale_chapter_total_changes_nothing(book_env, toc_client):
+    from app.parsers import parse_chapters_from_text
+    book = _seed_book(book_env, 5)
+    form = {"userId": "u1", "bookId": book, "filename": f"{book}.txt", "indices": "[0]", "expectedTotal": "5"}
+    assert toc_client.post("/api/delete-chapters", data=form).status_code == 200
+    before = book_env.text(f"users/u1/files/{book}.txt")
+    uploads = list(book_env.uploads)
+
+    response = toc_client.post("/api/delete-chapters", data=form)
+    assert response.status_code == 409
+    assert book_env.text(f"users/u1/files/{book}.txt") == before
+    assert book_env.uploads == uploads
+    assert len(parse_chapters_from_text(before)) == 4
+
+
+def test_delete_without_a_chapter_total_still_works(book_env, toc_client):
+    from app.parsers import parse_chapters_from_text
+    book = _seed_book(book_env, 3)
+    response = toc_client.post("/api/delete-chapters", data={
+        "userId": "u1", "bookId": book, "filename": f"{book}.txt", "indices": "[1]",
+    })
+    assert response.status_code == 200
+    assert len(parse_chapters_from_text(book_env.text(f"users/u1/files/{book}.txt"))) == 2

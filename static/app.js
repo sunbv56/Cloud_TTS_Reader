@@ -7237,6 +7237,7 @@ async function deleteSelectedChapters() {
         filename: STATE.currentFilename,
         title: STATE.currentBook?.title || '',
         indices: new Set(),
+        total: STATE.currentBook?.chapters?.length ?? null,
         timer: null,
         toast: null
     };
@@ -7280,11 +7281,19 @@ async function flushChapterDelete() {
         formData.append('bookId', batch.bookId);
         formData.append('filename', batch.filename);
         formData.append('indices', JSON.stringify(indices));
+        if (batch.total != null) formData.append('expectedTotal', String(batch.total));
 
         const response = await authFetch('/api/delete-chapters', {
             method: 'POST',
-            body: formData
+            body: formData,
+            timeoutMs: 60_000
         });
+
+        if (response.status === 409) {
+            await reloadBookChapterList(batch);
+            APP_STATUS.toast(tr('chapters-changed-reloaded', 'Mục lục đã thay đổi nên chưa xoá gì. Đã tải lại danh sách; hãy chọn lại các chương.'), 'info');
+            return;
+        }
 
         if (!response.ok) {
             const err = await response.json();
@@ -7336,6 +7345,18 @@ async function flushChapterDelete() {
         APP_STATUS.error(err, tr('delete-chapters-failed', 'Không thể xoá chương.'));
         if (isCurrent()) renderTOC();
     }
+}
+
+async function reloadBookChapterList(batch) {
+    STATE.libraryTocCache.delete(batch.bookId);
+    if (STATE.currentBookId !== batch.bookId) return;
+    const response = await authFetch(`/api/stories/${encodeURIComponent(batch.uid)}/${encodeURIComponent(batch.bookId)}/toc`, { timeoutMs: 15_000 });
+    if (!response.ok) return;
+    const toc = await response.json();
+    STATE.currentBook.chapters = toc.titles.map((title, i) => ({ title, count: toc.counts[i], sentences: null }));
+    STATE.loadedSegments.clear();
+    if (STATE.currentChapterIndex >= toc.titles.length) STATE.currentChapterIndex = 0;
+    renderTOC();
 }
 
 // --- Audio Logic ---
@@ -9878,7 +9899,8 @@ async function saveChapterEdit() {
 
         const response = await authFetch('/api/update-chapter', {
             method: 'POST',
-            body: formData
+            body: formData,
+            timeoutMs: 60_000
         });
 
         const data = await response.json();

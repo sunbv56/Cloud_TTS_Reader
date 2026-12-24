@@ -1347,7 +1347,8 @@ async def delete_chapters(
     userId: str = Form(...),
     bookId: str = Form(...),
     filename: str = Form(...),
-    indices: str = Form(...)
+    indices: str = Form(...),
+    expectedTotal: Optional[int] = Form(None),
 ):
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
@@ -1365,7 +1366,9 @@ async def delete_chapters(
         return JSONResponse({"error": "Indices must contain integers"}, status_code=400)
 
     return await _book_edit_response(
-        delete_book_chapters(userId, bookId, filename, target_indices, request_id=_request_id(request))
+        delete_book_chapters(
+            userId, bookId, filename, target_indices, request_id=_request_id(request), expected_total=expectedTotal
+        )
     )
 
 

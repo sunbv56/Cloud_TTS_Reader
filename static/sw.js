@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v36-content-search';
+const CACHE_NAME = 'cloud-tts-v37-chapter-total';
 const ASSETS = [
     '/',
     '/static/index.html',

@@ -397,10 +397,14 @@ async def update_book_chapter(
 
 
 async def delete_book_chapters(
-    user_id: str, book_id: str, filename: str, indices: List[int], request_id: Optional[str] = None
+    user_id: str, book_id: str, filename: str, indices: List[int], request_id: Optional[str] = None,
+    expected_total: Optional[int] = None,
 ) -> dict:
     removed = set(indices)
     async with _edit_book(user_id, book_id, filename, request_id) as (blob, tmp_path, chapters):
+        # Indices are positions in the list the client saw; a retry after a slow delete must not hit other chapters.
+        if expected_total is not None and expected_total != len(chapters):
+            raise BookEditError("The chapter list changed. Reload the book and try again.", 409)
         chapters = [chapter for index, chapter in enumerate(chapters) if index not in removed]
         counts, _ = await _rewrite_book(user_id, book_id, filename, blob, tmp_path, chapters, request_id)
     return {
