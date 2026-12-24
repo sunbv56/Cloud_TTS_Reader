@@ -487,6 +487,7 @@ class _BookBackend:
         self.docs, self.objects, self.failing, self.uploads = {}, {}, {}, []
         self.broken_reads = set()
         self.gates, self.stored = {}, []
+        self.doc_faults = []
 
     def collection(self, name):
         return _BookRef(self, (name,))
@@ -533,8 +534,15 @@ class _BookRef:
         return DocumentSnapshot(dict(data) if data is not None else None)
 
     def set(self, data, merge=False):
+        faults = [fault for fault in self.backend.doc_faults if fault[0](data)]
+        if faults and faults[0][1] == "before":
+            self.backend.doc_faults.remove(faults[0])
+            raise RuntimeError(f"doc write failed before: {self.path}")
         current = self.backend.docs.get(self.path, {}) if merge else {}
         self.backend.docs[self.path] = {**current, **data}
+        if faults:
+            self.backend.doc_faults.remove(faults[0])
+            raise RuntimeError(f"doc write reported failure after landing: {self.path}")
 
     def delete(self):
         self.backend.docs.pop(self.path, None)
@@ -1151,3 +1159,92 @@ def test_migration_clears_a_stale_dirty_marker(book_env):
     doc = book_env.docs["users", "u1", "stories", "old"]
     assert doc["isSegmented"] is True and doc["segmentationState"] == "ready"
     assert doc.get("dirtyOp") is None
+
+
+def _clears_dirty_marker(data):
+    return "dirtyOp" in data and data["dirtyOp"] is None
+
+
+def _append_once(book, chapter_title, append_id):
+    import asyncio
+    from app.services import book_service
+    additions = [{"title": chapter_title, "content": f"{chapter_title}\n\nNội dung {chapter_title}."}]
+    return asyncio.run(book_service.append_prepared_chapters(
+        "u1", book, f"{book}.txt", additions, append_id=append_id
+    ))
+
+
+def test_retry_of_a_successful_append_with_its_id_adds_nothing(book_env):
+    book = _seed_book(book_env, 260)
+    _append_once(book, "Mới A", "ap-success-1")
+    result, error = _append_once(book, "Mới A", "ap-success-1")
+    assert error is None and result["totalChapters"] == 261
+    assert book_env.text(f"users/u1/files/{book}.txt").count("Mới A") == 2
+
+
+def test_retry_after_a_final_clear_that_reported_failure_adds_nothing(book_env):
+    book = _seed_book(book_env, 260)
+    book_env.doc_faults.append((_clears_dirty_marker, "after"))
+    with pytest.raises(RuntimeError):
+        _append_once(book, "Mới B", "ap-clear-0001")
+    result, error = _append_once(book, "Mới B", "ap-clear-0001")
+    assert error is None and result["totalChapters"] == 261
+    assert book_env.text(f"users/u1/files/{book}.txt").count("Mới B\n") == 1
+
+
+def test_retry_after_an_unrelated_edit_repaired_the_failed_append_adds_nothing(book_env):
+    import asyncio
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    book_env.fail(f"stories/{book}/segments/v2/seg_5.json")
+    with pytest.raises(RuntimeError):
+        _append_once(book, "Mới C", "ap-edit-00001")
+    asyncio.run(book_service.update_book_chapter("u1", book, f"{book}.txt", 3, _chapter_text(4, "Sửa.")))
+    result, error = _append_once(book, "Mới C", "ap-edit-00001")
+    assert error is None and result["totalChapters"] == 261
+    assert book_env.text(f"users/u1/files/{book}.txt").count("Mới C\n") == 1
+
+
+def test_applied_append_ids_are_bounded(book_env):
+    book = _seed_book(book_env, 3)
+    for number in range(22):
+        _append_once(book, f"Lô {number}", f"ap-bound-{number:04d}")
+    applied = book_env.docs["users", "u1", "stories", book]["appliedAppends"]
+    assert len(applied) == 20 and "ap-bound-0021" in applied and "ap-bound-0000" not in applied
+
+
+def test_append_route_takes_an_append_id_and_rejects_a_malformed_one(book_env, toc_client, monkeypatch):
+    from app.core import security
+
+    async def permit(request, user_id):
+        return None
+
+    async def not_refused(request):
+        return None
+
+    monkeypatch.setattr(security, "_authorization_error_async", permit)
+    monkeypatch.setattr(security, "_refuse_unauthenticated", not_refused)
+    book = _seed_book(book_env, 260)
+    payload = {
+        "userId": "u1", "bookId": book, "filename": f"{book}.txt",
+        "chapters": [{"title": "Mới D", "content": "Mới D\n\nNội dung."}], "appendId": "ap-route-0001",
+    }
+    assert toc_client.post("/api/append-chapters", json=payload).status_code == 200
+    assert toc_client.post("/api/append-chapters", json=payload).json()["totalChapters"] == 261
+    bad = toc_client.post("/api/append-chapters", json={**payload, "appendId": "bad id!"})
+    assert bad.status_code == 400
+
+
+def test_migration_records_a_pending_append_whose_chapters_are_in_the_master(book_env):
+    import asyncio
+    from app.services import book_service
+
+    book_env.put("users/u1/files/mig.txt", _book_master(260))
+    book_env.docs["users", "u1", "stories", "mig"] = {
+        "title": "mig", "filename": "mig.txt", "dirtyOp": "append", "dirtyTotal": 260,
+        "dirtyDigest": "x", "dirtyAppendId": "ap-migrate-01",
+    }
+    asyncio.run(book_service.migrate_legacy_book_to_segments("u1", "mig", "mig.txt"))
+    doc = book_env.docs["users", "u1", "stories", "mig"]
+    assert doc["appliedAppends"] == ["ap-migrate-01"] and doc.get("dirtyOp") is None

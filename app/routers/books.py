@@ -1,4 +1,5 @@
 import os
+import re
 import gc
 import json
 import uuid
@@ -94,6 +95,7 @@ router = APIRouter(tags=["Books"])
 IMPORT_JOB_TTL_SECONDS = 3600
 _import_jobs: dict = {}
 MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+APPEND_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,64}")
 MAX_COVERS_BODY_BYTES = 256 * 1024
 MAX_MANIFEST_BODY_BYTES = 256 * 1024
 
@@ -412,7 +414,9 @@ async def parse_import(request: Request):
             os.remove(tmp_path)
 
 
-async def _run_append_job(job: dict, user_id: str, book_id: str, filename: str, additions: list, request_id: str):
+async def _run_append_job(
+    job: dict, user_id: str, book_id: str, filename: str, additions: list, request_id: str, append_id=None
+):
     def _on_progress(percent: int, message: str):
         job["progress"] = {"percent": percent, "message": message}
         job["updatedAt"] = time.time()
@@ -420,7 +424,8 @@ async def _run_append_job(job: dict, user_id: str, book_id: str, filename: str, 
     try:
         async with security._import_semaphore:
             result, error = await _append_prepared_chapters(
-                user_id, book_id, filename, additions, request_id=request_id, on_progress=_on_progress
+                user_id, book_id, filename, additions, request_id=request_id, on_progress=_on_progress,
+                append_id=append_id,
             )
         if error:
             job["status"] = "failed"
@@ -460,6 +465,7 @@ async def append_chapters(request: Request):
         filename = str(body.get("filename") or "")
         raw_chapters = body.get("chapters")
         background = bool(body.get("background"))
+        append_id = body.get("appendId")
     else:
         form = await _read_import_form_with_fields(request, MAX_APPEND_BYTES, 2000)
         if isinstance(form, JSONResponse):
@@ -468,6 +474,7 @@ async def append_chapters(request: Request):
         book_id = str(form.get("bookId") or "")
         filename = str(form.get("filename") or "")
         background = str(form.get("background") or "").lower() in ("1", "true", "yes")
+        append_id = form.get("appendId")
         chapters_raw = form.get("chapters")
         if isinstance(chapters_raw, str):
             try:
@@ -479,6 +486,8 @@ async def append_chapters(request: Request):
 
     if not user_id or not book_id or not filename:
         return JSONResponse({"error": "userId, bookId and filename are required"}, status_code=400)
+    if append_id is not None and not (isinstance(append_id, str) and APPEND_ID_PATTERN.fullmatch(append_id)):
+        return JSONResponse({"error": "appendId must be 8 to 64 letters, digits, '-' or '_'"}, status_code=400)
 
     auth_error = await _authorization_error_async(request, user_id)
     if auth_error:
@@ -515,12 +524,12 @@ async def append_chapters(request: Request):
         }
         _import_jobs[job_id] = job
         job["task"] = asyncio.create_task(
-            _run_append_job(job, user_id, book_id, filename, additions, request_id)
+            _run_append_job(job, user_id, book_id, filename, additions, request_id, append_id)
         )
         return JSONResponse({"status": "processing", "jobId": job_id, "storyId": book_id}, status_code=202)
 
     result, error = await _append_prepared_chapters(
-        user_id, book_id, filename, additions, request_id=request_id
+        user_id, book_id, filename, additions, request_id=request_id, append_id=append_id
     )
     if error:
         logger.warning("append_chapters_processing_failed error=%s", error)

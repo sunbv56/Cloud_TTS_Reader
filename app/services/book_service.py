@@ -44,6 +44,7 @@ from app.services.cache_service import (
 logger = logging.getLogger("cloud_tts_reader.book_service")
 
 _active_migrations = set()
+APPLIED_APPENDS_LIMIT = 20
 
 
 class BookEditError(Exception):
@@ -124,28 +125,53 @@ async def _read_story_meta(user_id: str, book_id: str, request_id: Optional[str]
     return (doc.to_dict() or {}) if doc.exists else {}
 
 
-async def _patch_story(user_id: str, book_id: str, fields: dict, request_id: Optional[str] = None) -> None:
-    """Merge fields into an existing story doc; a book without one must not gain one from a failed write."""
+async def _patch_story(
+    user_id: str, book_id: str, fields: dict, request_id: Optional[str] = None,
+    record_applied: Optional[str] = None,
+) -> None:
+    """Merge fields into an existing story doc; a book without one must not gain one from a failed write.
+    `record_applied` adds an append id to the bounded list of appends that already reached the master."""
     ref = _story_ref(user_id, book_id)
     doc = await _run_firestore("read_story_for_patch", ref.get, request_id=request_id)
-    if doc.exists:
-        await _run_firestore("patch_story", ref.set, fields, merge=True, request_id=request_id)
+    if not doc.exists:
+        return
+    data = dict(fields)
+    if record_applied:
+        done = [item for item in (doc.to_dict() or {}).get("appliedAppends") or [] if item != record_applied]
+        data["appliedAppends"] = (done + [record_applied])[-APPLIED_APPENDS_LIMIT:]
+    if data:
+        await _run_firestore("patch_story", ref.set, data, merge=True, request_id=request_id)
 
 
 async def _set_dirty(
     user_id: str, book_id: str, op: str, total: Optional[int] = None,
-    digest: Optional[str] = None, request_id: Optional[str] = None,
+    digest: Optional[str] = None, append_id: Optional[str] = None, request_id: Optional[str] = None,
 ) -> None:
     """Mark the book unfinished before its master moves; a failed write leaves this for the next mutation to repair."""
     await _patch_story(
-        user_id, book_id, {"dirtyOp": op, "dirtyTotal": total, "dirtyDigest": digest}, request_id
+        user_id, book_id,
+        {"dirtyOp": op, "dirtyTotal": total, "dirtyDigest": digest, "dirtyAppendId": append_id},
+        request_id,
     )
 
 
-async def _clear_dirty(user_id: str, book_id: str, request_id: Optional[str] = None) -> None:
+async def _clear_dirty(
+    user_id: str, book_id: str, request_id: Optional[str] = None, record_applied: Optional[str] = None,
+) -> None:
     await _patch_story(
-        user_id, book_id, {"dirtyOp": None, "dirtyTotal": None, "dirtyDigest": None}, request_id
+        user_id, book_id,
+        {"dirtyOp": None, "dirtyTotal": None, "dirtyDigest": None, "dirtyAppendId": None},
+        request_id, record_applied=record_applied,
     )
+
+
+async def _settle_pending_append(
+    user_id: str, book_id: str, meta: dict, chapter_count: int, request_id: Optional[str] = None,
+) -> None:
+    """A pending append whose chapters already reached the master is done; record it before the marker is replaced."""
+    pending_id = meta.get("dirtyAppendId")
+    if meta.get("dirtyOp") == "append" and pending_id and meta.get("dirtyTotal") == chapter_count:
+        await _patch_story(user_id, book_id, {}, request_id, record_applied=pending_id)
 
 
 def _upload_master(blob, file_path: str, user_id: str, filename: str) -> None:
@@ -214,7 +240,8 @@ async def _rewrite_book(
     chapters: List[dict],
     request_id: Optional[str] = None,
     on_progress=None,
-    pending: Tuple[str, Optional[int], Optional[str]] = ("rewrite", None, None),
+    pending: tuple = ("rewrite", None, None, None),
+    record_applied: Optional[str] = None,
 ) -> Tuple[List[int], int]:
     """Replace master file, segments, metadata and TOC; returns (chapter counts, segments count)."""
     await _set_dirty(user_id, book_id, *pending, request_id=request_id)
@@ -250,7 +277,7 @@ async def _rewrite_book(
     await _run_storage(
         "storage.upload_toc", write_toc_cache, user_id, book_id, chapters, chapter_counts, request_id=request_id
     )
-    await _clear_dirty(user_id, book_id, request_id)
+    await _clear_dirty(user_id, book_id, request_id, record_applied=record_applied)
     return chapter_counts, segments_count
 
 
@@ -296,7 +323,9 @@ async def _edit_book(user_id: str, book_id: str, filename: str, request_id: Opti
             "parse_existing_book", parse_chapters_from_file, tmp_path, request_id=request_id
         )
         # Positions are only meaningful against a book whose master, segments and TOC agree.
-        if (await _read_story_meta(user_id, book_id, request_id)).get("dirtyOp"):
+        meta = await _read_story_meta(user_id, book_id, request_id)
+        if meta.get("dirtyOp"):
+            await _settle_pending_append(user_id, book_id, meta, len(chapters), request_id)
             await _rewrite_book(user_id, book_id, filename, blob, tmp_path, chapters, request_id)
         yield blob, tmp_path, chapters
 
@@ -456,6 +485,7 @@ async def migrate_legacy_book_to_segments(
                 )
                 if not chapters:
                     raise ValueError("No readable chapters found")
+                await _settle_pending_append(user_id, story_id, doc.to_dict() or {}, len(chapters), request_id)
                 await persist_book_segments(
                     user_id, story_id, filename.replace(".txt", ""), chapters,
                     request_id=request_id,
@@ -516,6 +546,7 @@ async def _try_append_segmented_chapters(
     tmp_path: str,
     request_id: Optional[str] = None,
     on_progress=None,
+    append_id: Optional[str] = None,
 ) -> Optional[dict]:
     """Incrementally append chapters to an already-segmented v2 story using minimal RAM and B2 I/O."""
     layout = await _read_segment_layout(user_id, book_id, request_id)
@@ -545,7 +576,8 @@ async def _try_append_segmented_chapters(
     if not await _run_blocking("check_master_encoding", _master_is_utf8, tmp_path, request_id=request_id):
         return None
     await _set_dirty(
-        user_id, book_id, "append", old_total + len(additions), _additions_digest(additions), request_id=request_id
+        user_id, book_id, "append", old_total + len(additions), _additions_digest(additions), append_id,
+        request_id=request_id,
     )
     await _run_blocking("append_canonical_text", _append_canonical_text, tmp_path, additions, request_id=request_id)
     _report_progress(on_progress, 32, "Đang tải tệp gốc đã nối lên cloud...")
@@ -603,7 +635,7 @@ async def _try_append_segmented_chapters(
         {"titles": all_titles, "counts": all_counts},
         request_id=request_id,
     )
-    await _clear_dirty(user_id, book_id, request_id)
+    await _clear_dirty(user_id, book_id, request_id, record_applied=append_id)
     return {
         "ok": True,
         "bookId": book_id,
@@ -622,18 +654,32 @@ async def append_prepared_chapters(
     additions: List[dict],
     request_id: Optional[str] = None,
     on_progress=None,
+    append_id: Optional[str] = None,
 ) -> Tuple[Optional[dict], Optional[JSONResponse]]:
     """Append already-reviewed chapters and refresh storage metadata with minimal memory overhead."""
     blob = storage.bucket().blob(f"users/{user_id}/files/{filename}")
     async with book_lock(user_id, book_id), _temp_text_file() as tmp_path:
         if not await _run_storage("storage.exists_master", blob.exists, request_id=request_id):
             return None, JSONResponse({"error": "File not found"}, status_code=404)
-        incremental = await _try_append_segmented_chapters(
-            user_id, book_id, filename, blob, additions, tmp_path,
-            request_id=request_id, on_progress=on_progress,
-        )
-        if incremental is not None:
-            return incremental, None
+        meta = await _read_story_meta(user_id, book_id, request_id)
+        applied = bool(append_id) and append_id in (meta.get("appliedAppends") or [])
+        if applied and not meta.get("dirtyOp"):
+            return {
+                "ok": True,
+                "bookId": book_id,
+                "totalChapters": meta.get("totalChapters", 0),
+                "appendedChapters": 0,
+                "duplicate": True,
+                "isSegmented": bool(meta.get("isSegmented")),
+                "segmentsCount": meta.get("segmentsCount", 0),
+            }, None
+        if not applied:
+            incremental = await _try_append_segmented_chapters(
+                user_id, book_id, filename, blob, additions, tmp_path,
+                request_id=request_id, on_progress=on_progress, append_id=append_id,
+            )
+            if incremental is not None:
+                return incremental, None
 
         async with _book_rewrite_semaphore:
             _report_progress(on_progress, 24, "Đang tải tệp gốc để nối chương...")
@@ -642,9 +688,9 @@ async def append_prepared_chapters(
                 "parse_existing_book", parse_chapters_from_file, tmp_path, request_id=request_id
             )
             digest = _additions_digest(additions)
-            meta = await _read_story_meta(user_id, book_id, request_id)
+            await _settle_pending_append(user_id, book_id, meta, len(chapters), request_id)
             # A failed attempt that reached the master has already appended these chapters; repair instead of repeating it.
-            already_appended = (
+            already_appended = applied or (
                 meta.get("dirtyOp") == "append"
                 and meta.get("dirtyDigest") == digest
                 and meta.get("dirtyTotal") == len(chapters)
@@ -654,7 +700,8 @@ async def append_prepared_chapters(
             _, segments_count = await _rewrite_book(
                 user_id, book_id, filename, blob, tmp_path, chapters,
                 request_id=request_id, on_progress=on_progress,
-                pending=("append", len(chapters), digest),
+                pending=("append", len(chapters), digest, append_id),
+                record_applied=append_id,
             )
         return {
             "ok": True,
