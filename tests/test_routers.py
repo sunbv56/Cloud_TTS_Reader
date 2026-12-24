@@ -480,6 +480,7 @@ class _BookBackend:
 
     def __init__(self):
         self.docs, self.objects, self.failing, self.uploads = {}, {}, {}, []
+        self.broken_reads = set()
 
     def collection(self, name):
         return _BookRef(self, (name,))
@@ -541,6 +542,8 @@ class _BookBlob:
         return self.path in self.backend.objects
 
     def _payload(self):
+        if any(fragment in self.path for fragment in self.backend.broken_reads):
+            raise RuntimeError(f"read failed: {self.path}")
         if self.path not in self.backend.objects:
             raise NotFound(self.path)
         return self.backend.objects[self.path]
@@ -648,3 +651,42 @@ def test_dirty_segmented_book_is_searched_from_segments_and_not_cached(search_en
     data = search_env.run("kho bau", "b")
     assert [hit["snippet"] for hit in data["results"]] == ["kho báu mới"]
     assert list(search_env.cache_dir.glob("*.db")) == []
+
+
+@pytest.fixture
+def toc_client(book_env, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.routers import books
+    from app.server import create_app
+
+    async def allow(request, user_id):
+        return None
+
+    monkeypatch.setattr(books, "_authorization_error_async", allow)
+    monkeypatch.setattr(books, "storage", book_env)
+    monkeypatch.setattr(books, "db_admin", book_env)
+    return TestClient(create_app())
+
+
+def test_toc_read_failure_is_retryable_and_not_cached(book_env, toc_client):
+    book = _seed_book(book_env, 260)
+    book_env.objects.pop(f"users/u1/stories/{book}/toc.json")
+    book_env.broken_reads.add(f"stories/{book}/segments/v2/seg_2.json")
+    response = toc_client.get(f"/api/stories/u1/{book}/toc")
+    assert response.status_code == 503 and response.json().get("retryable") is True
+    assert f"users/u1/stories/{book}/toc.json" not in book_env.objects
+
+
+def test_stale_toc_is_neither_served_nor_cached_while_a_write_is_pending(book_env, toc_client):
+    book = _seed_book(book_env, 260)
+    book_env.fail(f"stories/{book}/toc.json")
+    import asyncio
+    from app.services import book_service
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.update_book_chapter(
+            "u1", book, f"{book}.txt", 5, "Tiêu đề mới\n\nNội dung."
+        ))
+    stale = book_env.text(f"users/u1/stories/{book}/toc.json")
+    response = toc_client.get(f"/api/stories/u1/{book}/toc")
+    assert response.status_code == 200 and response.json()["titles"][5] == "Tiêu đề mới"
+    assert book_env.text(f"users/u1/stories/{book}/toc.json") == stale

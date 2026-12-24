@@ -43,6 +43,7 @@ from app.parsers import (
     build_chapters_summary,
     safe_export_filename,
     chapter_from_text,
+    parse_chapters_from_file,
     toc_blob_path,
 )
 from app.services.cache_service import (
@@ -640,12 +641,16 @@ async def get_story_toc(request: Request, userId: str, storyId: str):
             else [item.get("count", 0) for item in meta.get("chaptersSummary") or []]
         )
 
+    dirty = bool(meta and meta.get("dirtyOp"))
+
     # 1. Fast path: If pre-generated toc.json exists, return it directly
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
     tmp_path = tmp.name
     tmp.close()
     try:
         try:
+            if dirty:
+                raise _TocUnavailable("write pending")
             await _run_storage(
                 "storage.download_toc", toc_blob.download_to_filename, tmp_path,
                 request_id=_request_id(request)
@@ -657,6 +662,8 @@ async def get_story_toc(request: Request, userId: str, storyId: str):
                 not expected_counts or toc_data.get("counts") == expected_counts
             ):
                 return JSONResponse(toc_data)
+        except _TocUnavailable:
+            pass
         except Exception as exc:
             if not is_storage_not_found(exc):
                 logger.warning("toc_read_failed storyId=%s error=%s", storyId, exc)
@@ -664,46 +671,17 @@ async def get_story_toc(request: Request, userId: str, storyId: str):
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
 
-    # 2. Fallback path for legacy or stale books: rebuild the TOC from Firestore metadata or segments
+    # 2. Fallback path for legacy, stale or pending books: rebuild the TOC without caching it unless it is complete
     if meta is None:
         return JSONResponse({"error": "Failed to load TOC", "retryable": True}, status_code=503)
+    unavailable = JSONResponse({"error": "Table of contents is temporarily unavailable", "retryable": True}, status_code=503)
     try:
-        titles = []
-        counts = []
-
-        if not meta.get("isSegmented") and meta.get("chaptersSummary"):
-            for item in meta["chaptersSummary"]:
-                titles.append(item.get("title", ""))
-                counts.append(item.get("count", 0))
-        elif meta.get("isSegmented") and meta.get("segmentsCount"):
-            segments_count = int(meta["segmentsCount"])
-            version = int(meta.get("segmentFormatVersion") or 0)
-            for seg_idx in range(segments_count):
-                seg_blob = bucket.blob(segment_blob_path(userId, storyId, seg_idx, version))
-                tmp_seg = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
-                tmp_seg_path = tmp_seg.name
-                tmp_seg.close()
-                try:
-                    await _run_storage(
-                        "storage.download_seg_for_toc", seg_blob.download_to_filename, tmp_seg_path,
-                        request_id=_request_id(request)
-                    )
-                    seg_data = await _run_blocking(
-                        "storage.parse_seg_for_toc", _load_json_file, tmp_seg_path, request_id=_request_id(request)
-                    )
-                    if isinstance(seg_data, list):
-                        for c in seg_data:
-                            titles.append(c.get("title", f"Chương {len(titles)+1}"))
-                            counts.append(len(c.get("sentences", [])))
-                    del seg_data
-                except Exception as seg_err:
-                    logger.warning("seg_read_error seg=%s error=%s", seg_idx, seg_err)
-                finally:
-                    if os.path.exists(tmp_seg_path):
-                        os.remove(tmp_seg_path)
-
+        if dirty and meta.get("filename"):
+            titles, counts = await _toc_from_master(userId, meta, _request_id(request))
+        else:
+            titles, counts = await _toc_from_metadata(userId, storyId, meta, bucket, _request_id(request))
         toc_payload = {"titles": titles, "counts": counts}
-        if titles:
+        if titles and not dirty:
             try:
                 lock = book_lock(userId, storyId)
                 if not lock.locked():
@@ -725,9 +703,66 @@ async def get_story_toc(request: Request, userId: str, storyId: str):
                 logger.warning("failed_to_cache_toc storyId=%s error=%s", storyId, e)
 
         return JSONResponse(toc_payload)
-    except Exception as exc:
+    except _TocUnavailable as exc:
+        logger.warning("toc_unavailable storyId=%s error=%s", storyId, exc)
+        return unavailable
+    except Exception:
         logger.exception("toc_generation_failed storyId=%s", storyId)
-        return JSONResponse({"error": "Failed to load TOC", "retryable": True}, status_code=500)
+        return unavailable
+
+
+class _TocUnavailable(Exception):
+    pass
+
+
+async def _toc_from_master(userId: str, meta: dict, request_id: str):
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        blob = storage.bucket().blob(f"users/{userId}/files/{meta['filename']}")
+        await _run_storage("storage.download_toc_master", blob.download_to_filename, tmp_path, request_id=request_id)
+        chapters = await _run_blocking("parse_toc_master", parse_chapters_from_file, tmp_path, request_id=request_id)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    return [chapter["title"] for chapter in chapters], [len(split_text_into_chunks(chapter["content"])) for chapter in chapters]
+
+
+async def _toc_from_metadata(userId: str, storyId: str, meta: dict, bucket, request_id: str):
+    titles = []
+    counts = []
+    if not meta.get("isSegmented") and meta.get("chaptersSummary"):
+        for item in meta["chaptersSummary"]:
+            titles.append(item.get("title", ""))
+            counts.append(item.get("count", 0))
+    elif meta.get("isSegmented") and meta.get("segmentsCount"):
+        segments_count = int(meta["segmentsCount"])
+        version = int(meta.get("segmentFormatVersion") or 0)
+        for seg_idx in range(segments_count):
+            seg_blob = bucket.blob(segment_blob_path(userId, storyId, seg_idx, version))
+            tmp_seg = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
+            tmp_seg_path = tmp_seg.name
+            tmp_seg.close()
+            try:
+                await _run_storage(
+                    "storage.download_seg_for_toc", seg_blob.download_to_filename, tmp_seg_path, request_id=request_id
+                )
+                seg_data = await _run_blocking(
+                    "storage.parse_seg_for_toc", _load_json_file, tmp_seg_path, request_id=request_id
+                )
+            except Exception as seg_err:
+                raise _TocUnavailable(f"segment {seg_idx}: {seg_err}")
+            finally:
+                if os.path.exists(tmp_seg_path):
+                    os.remove(tmp_seg_path)
+            if not isinstance(seg_data, list):
+                raise _TocUnavailable(f"segment {seg_idx} is not a list")
+            for c in seg_data:
+                titles.append(c.get("title", f"Chương {len(titles)+1}"))
+                counts.append(len(c.get("sentences", [])))
+            del seg_data
+    return titles, counts
 
 
 EMPTY_IMAGE_MANIFEST = {"version": 1, "coverId": None, "images": []}
