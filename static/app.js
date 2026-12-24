@@ -7302,7 +7302,7 @@ async function flushChapterDelete() {
 
         if (response.status === 409) {
             await reloadBookChapterList(batch);
-            APP_STATUS.toast(tr('chapters-changed-reloaded', 'Mục lục đã thay đổi nên chưa xoá gì. Đã tải lại danh sách; hãy chọn lại các chương.'), 'info');
+            APP_STATUS.toast(tr('chapters-changed-reloaded', 'Mục lục đã thay đổi nên chưa lưu hay xoá gì. Đã tải lại danh sách; hãy kiểm tra và thử lại.'), 'info');
             return;
         }
 
@@ -9907,6 +9907,7 @@ async function saveChapterEdit() {
         formData.append('filename', STATE.currentFilename);
         formData.append('chapterIndex', editingChapterIndex);
         formData.append('newContent', newContent);
+        formData.append('expectedTotal', String(STATE.currentBook.chapters.length));
 
         const response = await authFetch('/api/update-chapter', {
             method: 'POST',
@@ -9915,6 +9916,11 @@ async function saveChapterEdit() {
         });
 
         const data = await response.json();
+        if (response.status === 409) {
+            await reloadBookChapterList({ uid: STATE.user.uid, bookId: STATE.currentBookId });
+            APP_STATUS.toast(tr('chapters-changed-reloaded', 'Mục lục đã thay đổi nên chưa lưu gì. Đã tải lại danh sách; hãy thử lại.'), 'info');
+            return;
+        }
         if (response.ok) {
             STATE.libraryTocCache.delete(STATE.currentBookId);
             // Update local state
