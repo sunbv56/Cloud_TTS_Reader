@@ -170,7 +170,7 @@ async def upload_story(request: Request):
     story_id = sanitize_slug(story_title)
     if not story_id:
         story_id = "story"
-    story_id += "_" + str(int(asyncio.get_event_loop().time()))
+    story_id += "_" + uuid.uuid4().hex[:12]
 
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".txt")
     tmp_path = tmp.name

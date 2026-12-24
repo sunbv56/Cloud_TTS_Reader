@@ -1069,3 +1069,24 @@ def test_legacy_source_cache_is_dropped_even_when_the_master_upload_reports_fail
     with pytest.raises(RuntimeError):
         book_service._upload_master(book_env.blob("users/u-ack-test/files/y.txt"), str(replacement), "u-ack-test", "y.txt")
     assert not os.path.exists(cached_path)
+
+
+def test_two_same_title_uploads_in_one_second_get_different_story_ids(book_env, toc_client, monkeypatch):
+    import asyncio
+    from app.core import security
+
+    async def permit(request, user_id):
+        return None
+
+    monkeypatch.setattr(security, "_authorization_error_async", permit)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "time", lambda self: 1234.0)
+    ids = []
+    for _ in range(2):
+        response = toc_client.post(
+            "/api/upload-story", data={"userId": "u1"},
+            files={"file": ("Cùng Tên.txt", "Chương 1\nabc".encode("utf-8"), "text/plain")},
+        )
+        assert response.status_code == 200, response.text
+        ids.append(response.json()["storyId"])
+    assert ids[0] != ids[1]
+    assert all(story_id.startswith("cung-ten_") for story_id in ids)
