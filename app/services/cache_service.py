@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import functools
 import uuid
 import hashlib
 import asyncio
@@ -45,11 +46,26 @@ _legacy_source_cache_locks = weakref.WeakValueDictionary()
 _legacy_source_cache_guard = threading.RLock()
 
 
+async def _finish_in_thread(operation, *args, **kwargs):
+    """Like asyncio.to_thread, but a cancelled caller waits, so its locks outlive the running call."""
+    future = asyncio.get_running_loop().run_in_executor(None, functools.partial(operation, *args, **kwargs))
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        future.exception()
+        raise asyncio.CancelledError()
+    return future.result()
+
+
 async def _run_blocking(label: str, operation, *args, request_id: str = "", **kwargs):
     """Run SDK calls outside the event loop and emit bounded timing telemetry."""
     started = time.perf_counter()
     try:
-        return await asyncio.to_thread(operation, *args, **kwargs)
+        return await _finish_in_thread(operation, *args, **kwargs)
     except Exception as exc:
         from app.core.database import is_storage_not_found
         if is_storage_not_found(exc) or isinstance(exc, FileNotFoundError):

@@ -2,7 +2,6 @@ import os
 from typing import List
 from app.core.memory import _reclaim_memory
 from app.parsers.txt_parser import (
-    UNTITLED_CHAPTER,
     parse_chapters_from_file,
     parse_chapters_from_text,
     parse_chapter_at_index,
@@ -23,6 +22,9 @@ from app.parsers.base import (
     _should_segment_book,
     _build_segment_data,
     reconstruct_text_from_segments,
+    segment_chapter_text,
+    MissingSegmentError,
+    UNTITLED_CHAPTER,
 )
 
 
@@ -65,4 +67,6 @@ __all__ = [
     "_should_segment_book",
     "_build_segment_data",
     "reconstruct_text_from_segments",
+    "segment_chapter_text",
+    "MissingSegmentError",
 ]

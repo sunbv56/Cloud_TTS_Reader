@@ -1,3 +1,4 @@
+import io
 import os
 import re
 import codecs
@@ -46,13 +47,37 @@ def sanitize_slug(text: str):
     return text
 
 
+UNTITLED_CHAPTER = "Chương không tên"
+MAX_TITLE_CHARS = 300
+_SEPARATOR = re.compile(r'([\s\ufeff]*)(={3,})')
+
+
+def is_separator(line: str) -> bool:
+    return _SEPARATOR.match(line) is not None
+
+
+def clean_content(text: str) -> str:
+    # A leading BOM would vanish on re-read once the chapter opens the file.
+    return re.sub(r'\A[\s\ufeff]+', '', text).rstrip()
+
+
+def chapter_title(content: str, fallback: str = UNTITLED_CHAPTER) -> str:
+    title = next((line.strip() for line in content.split('\n') if line.strip()), fallback)
+    return title[:MAX_TITLE_CHARS].rstrip()
+
+
 def chapter_from_text(text: str, fallback_title: str):
-    """Normalize one imported document fragment into the reader chapter shape."""
-    content = re.sub(r'\n{3,}', '\n\n', text or '').strip()
+    """Normalize one imported fragment into a chapter that re-parses as exactly that chapter."""
+    lines = io.StringIO(text or '', newline=None)
+    # The master file splits chapters on "===" lines, so inside a chapter they become "---".
+    content = ''.join(
+        _SEPARATOR.sub(lambda match: match[1] + '-' * len(match[2]), line, count=1) if is_separator(line) else line
+        for line in lines
+    )
+    content = clean_content(re.sub(r'\n{3,}', '\n\n', content))
     if not content:
         return None
-    title = next((line.strip() for line in content.splitlines() if line.strip()), fallback_title)
-    return {"title": title[:300], "content": content}
+    return {"title": chapter_title(content, fallback_title), "content": content}
 
 
 _chapter_from_text = chapter_from_text
@@ -154,27 +179,31 @@ def toc_blob_path(user_id: str, story_id: str) -> str:
     return f"users/{user_id}/stories/{story_id}/toc.json"
 
 
+class MissingSegmentError(Exception):
+    pass
+
+
+def segment_chapter_text(chapter: dict) -> str:
+    """Text of a stored segment chapter, whose sentences normally start with the title line."""
+    title = str(chapter.get("title") or "").strip()
+    sentences = [str(sentence) for sentence in chapter.get("sentences") or []]
+    if title and not (sentences and (sentences[0].startswith(title) or title.startswith(sentences[0]))):
+        sentences.insert(0, title)
+    rebuilt = chapter_from_text("\n".join(sentences), UNTITLED_CHAPTER)
+    return rebuilt["content"] if rebuilt else UNTITLED_CHAPTER
+
+
 def reconstruct_text_from_segments(user_id: str, story_id: str, segments_count: int, format_version: int = 0) -> Optional[str]:
-    """Rebuild full text from stored JSON segments as a fallback."""
+    """Rebuild full text from stored JSON segments; raises MissingSegmentError rather than skip chapters."""
     import json
     from app.core.database import storage
     if not storage:
         return None
-    try:
-        bucket = storage.bucket()
-        chapters_text = []
-        for i in range(segments_count):
-            blob_path = segment_blob_path(user_id, story_id, i, format_version)
-            blob = bucket.blob(blob_path)
-            if not blob.exists():
-                continue
-            raw_data = blob.download_as_text()
-            seg_data = json.loads(raw_data)
-            for chap in seg_data:
-                title = chap.get("title", "")
-                sentences = chap.get("sentences", [])
-                content = "\n".join(sentences)
-                chapters_text.append(f"{title}\n\n{content}" if title else content)
-        return "\n\n===\n\n".join(chapters_text) if chapters_text else None
-    except Exception:
-        return None
+    bucket = storage.bucket()
+    chapters_text = []
+    for index in range(segments_count):
+        blob = bucket.blob(segment_blob_path(user_id, story_id, index, format_version))
+        if not blob.exists():
+            raise MissingSegmentError(f"Segment {index} is missing")
+        chapters_text.extend(segment_chapter_text(chapter) for chapter in json.loads(blob.download_as_text()))
+    return "\n\n===\n\n".join(chapters_text) or None

@@ -1,23 +1,17 @@
 import io
-import re
 from itertools import islice
 from typing import Iterable, Iterator, List, Optional
-from app.parsers.base import detect_text_encoding
-
-UNTITLED_CHAPTER = "Chương không tên"
+from app.parsers.base import chapter_title, clean_content, detect_text_encoding, is_separator
 
 
 def _iter_chapters(lines: Iterable[str]) -> Iterator[dict]:
     def build(raw_lines):
-        content = "".join(raw_lines).strip()
-        if not content:
-            return None
-        title = next((line.strip() for line in content.split('\n') if line.strip()), UNTITLED_CHAPTER)
-        return {"title": title, "content": content}
+        content = clean_content("".join(raw_lines))
+        return {"title": chapter_title(content), "content": content} if content else None
 
     current = []
     for line in lines:
-        if re.match(r'={3,}', line.strip()):
+        if is_separator(line):
             chapter = build(current)
             if chapter:
                 yield chapter
@@ -45,14 +39,7 @@ def parse_chapters_from_text(text: str) -> List[dict]:
 def parse_chapters_from_file(file_path: str) -> List[dict]:
     """Memory-efficient chapter parsing by reading TXT file line by line."""
     with _open_text(file_path) as source:
-        chapters = list(_iter_chapters(source))
-
-    if not chapters:
-        with open(file_path, 'r', encoding=detect_text_encoding(file_path), errors='replace') as source:
-            content = source.read().strip()
-        if content:
-            chapters.append({'title': "Mở đầu", 'content': content})
-    return chapters
+        return list(_iter_chapters(source))
 
 
 def parse_chapter_at_index(file_path: str, chapter_index: int) -> Optional[dict]:
