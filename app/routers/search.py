@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import threading
 
@@ -16,6 +17,7 @@ router = APIRouter(tags=["Search"])
 
 MAX_CONCURRENT_SEARCHES = 2
 MAX_BOOKS = 100
+MAX_BODY_BYTES = 64 * 1024
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 RETRY_AFTER_SECONDS = 2
@@ -28,10 +30,27 @@ def _bad_request(message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=400)
 
 
+def _is_encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
 @router.post("/api/search/content")
 async def search_content(request: Request):
+    # No account has an empty id, so a genuine caller gets 403 here and anyone else is refused before the body is read.
+    caller_error = await _authorization_error_async(request, "")
+    if caller_error and caller_error.status_code != 403:
+        return caller_error
+    raw = bytearray()
     try:
-        body = await request.json()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_BODY_BYTES:
+                return JSONResponse({"error": "Request body is too large"}, status_code=413)
+        body = json.loads(raw)
     except Exception:
         return _bad_request("Invalid JSON payload")
     if not isinstance(body, dict) or not isinstance(body.get("userId"), str) or not body["userId"]:
@@ -42,11 +61,11 @@ async def search_content(request: Request):
         return auth_error
 
     query, book_ids, limit = body.get("query"), body.get("bookIds"), body.get("limit")
-    if not isinstance(query, str) or not 2 <= len(search_service._clean(query)) <= 100:
+    if not isinstance(query, str) or not _is_encodable(query) or not 2 <= len(search_service._clean(query)) <= 100:
         return _bad_request("query must be 2 to 100 characters")
     if not isinstance(book_ids, list) or not 1 <= len(book_ids) <= MAX_BOOKS:
         return _bad_request(f"bookIds must list 1 to {MAX_BOOKS} books")
-    if not all(_valid_story_id(book_id) for book_id in book_ids):
+    if not all(_valid_story_id(book_id) and _is_encodable(book_id) for book_id in book_ids):
         return _bad_request("Invalid book id")
     if limit is None:
         limit = DEFAULT_LIMIT
