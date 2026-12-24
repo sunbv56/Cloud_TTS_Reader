@@ -1,0 +1,21 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Chỉ cho phép user truy cập vào đúng thư mục có chứa ID của họ
+    match /users/{userId}/progress/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Reading statistics are private to the authenticated owner.
+    match /users/{userId}/stats/{document=**} {
+      allow read, write: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // Story metadata is written by the backend with Admin SDK. The client may
+    // read its own metadata but must not overwrite it directly.
+    match /users/{userId}/stories/{storyId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow write: if false;
+    }
+  }
+}

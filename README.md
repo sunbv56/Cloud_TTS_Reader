@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/ci.yml"><img src="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/ci.yml/badge.svg" alt="CI Pipeline Status"></a>
-  <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python" alt="Python 3.10+">
+  <a href="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/fly-deploy.yml"><img src="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/fly-deploy.yml/badge.svg" alt="Test and Deploy Status"></a>
+  <img src="https://img.shields.io/badge/Python-3.12-blue?logo=python" alt="Python 3.12">
   <img src="https://img.shields.io/badge/FastAPI-0.100%2B-009688?logo=fastapi" alt="FastAPI">
   <img src="https://img.shields.io/badge/Audio-MSE%20Streaming-orange" alt="MSE Streaming">
   <img src="https://img.shields.io/badge/PWA-Ready-purple?logo=pwa" alt="PWA Ready">
@@ -27,7 +27,7 @@
 
 - ⚡ **Gapless Audio Streaming**: Real-time sentence-by-sentence synthesis using Microsoft Edge TTS streamed through WebSockets directly into browser MediaSource (MSE).
 - 🚀 **Super-Charged 50-Worker Offline MP3 Export**: Ultra-fast offline chapter generation utilizing a sliding-window concurrency pipeline with up to 50 parallel workers.
-- 📚 **Multi-Format Book Support**: Parses large TXT (UTF-8, UTF-16, UTF-8-BOM, Windows-1258), EPUB, and text-based PDF documents.
+- 📚 **Multi-Format Book Support**: Parses large TXT (UTF-8, UTF-8-BOM, UTF-16 with BOM), EPUB, and text-based PDF documents.
 - 🧩 **Segmented Chapter Architecture**: Massive books (200+ to 1,000+ chapters) are partitioned into 50-chapter lightweight segments for instant page navigation and near-zero memory footprint.
 - 🛡️ **AdBlock & Brave Shields Proof**: Firestore synchronization operates over HTTP Long Polling (`experimentalForceLongPolling`), bypassing client-side tracker/streaming filters.
 - 🎨 **UI/UX Pro Max Aesthetics**: Glassmorphism dark mode, theme customizer, floating mini player widget, and fluid GSAP micro-animations.
@@ -50,9 +50,9 @@ graph TD
     Client <-->|Binary Chunks & Prefetch| WS
     WS <-->|Async Worker Pool| EdgeTTS
     Client <-->|REST API /api/*| FastAPI
-    FastAPI <-->|Boto3 / S3 API| B2
+    FastAPI <-->|S3-compatible API| B2
     Client <-->|Long-Polling Sync| Firestore
-    FastAPI <-->|Admin SDK| Firestore
+    FastAPI <-->|REST API| Firestore
 ```
 
 ---
@@ -64,7 +64,8 @@ Cloud_TTS_Reader/
 ├── app/                        # Modular Backend Package
 │   ├── core/                   # Configuration, Database, Memory & Security
 │   │   ├── config.py           # Resource quotas, worker counts & limits
-│   │   ├── database.py         # Firebase Admin & Storage adapter connectors
+│   │   ├── database.py         # Firestore & Storage adapter connectors
+│   │   ├── google_lite.py      # Lightweight Firebase Auth & Firestore REST client
 │   │   ├── memory.py           # Garbage collection & malloc_trim helpers
 │   │   └── security.py         # Bearer token validation & payload sanitizers
 │   ├── parsers/                # Document Parsers
@@ -74,13 +75,18 @@ Cloud_TTS_Reader/
 │   │   └── txt_parser.py       # TXT regex delimiter parser
 │   ├── routers/                # FastAPI Route Controllers
 │   │   ├── books.py            # Story CRUD, chapter ops, segment loading
+│   │   ├── cosmos.py           # Optional /cosmos pages (ENABLE_COSMOS)
 │   │   ├── system.py           # Health ping & Firebase config delivery
 │   │   ├── tts.py              # REST TTS streaming & download endpoints
 │   │   └── ws_tts.py           # WebSocket real-time TTS audio pipeline
 │   └── services/               # Core Business Logic
+│       ├── bambu_provider.py   # Optional offline Bambu voices (BAMBU_ENABLED)
 │       ├── book_service.py     # 50-chapter segment persistence & migrations
 │       ├── cache_service.py    # Threadpool executor & LRU legacy source caching
+│       ├── image_cache.py      # In-memory LRU for images & manifests
 │       └── tts_service.py      # TTS chunk bounded generators & download schemas
+├── cosmos/                     # Cosmos frontend & optional standalone Node.js server
+├── docs/DEPLOY.md              # Deployment guide (Vietnamese)
 ├── main.py                     # Backward-compatible facade & entrypoint
 ├── storage_adapter.py          # Unified B2 / S3 / Firebase Storage adapter
 ├── static/                     # Modern Vanilla Frontend
@@ -96,7 +102,7 @@ Cloud_TTS_Reader/
 │   ├── test_routers.py         # REST & WebSocket endpoint tests
 │   ├── test_storage_adapter.py # B2 resilient download tests
 │   └── test_tts_service.py     # TTS schema & chunk size tests
-└── .github/workflows/ci.yml    # GitHub Actions Continuous Integration
+└── .github/workflows/          # ci.yml (tests), fly-deploy.yml (tests, then deploy)
 ```
 
 ---
@@ -104,7 +110,7 @@ Cloud_TTS_Reader/
 ## 🚀 Getting Started
 
 ### 1. Prerequisites
-- **Python 3.10+**
+- **Python 3.12** (3.11 is the minimum the pinned dependencies accept)
 - **pip** and **virtualenv**
 - (Optional) **Firebase Account** & **Backblaze B2 Bucket** for cloud synchronization.
 

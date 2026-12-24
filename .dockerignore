@@ -29,3 +29,19 @@
 !**/README.md
 !**/requirements.txt
 !**/static/examples/*.txt
+
+# Repo-only files
+.git
+.github
+docs
+tests
+firebase.json
+firestore.rules
+firestore.indexes.json
+storage.rules
+.firebaserc
+
+# Service account keys: keep last so no rule above re-includes them
+**/*firebase-adminsdk*.json
+**/*service-account*.json
+**/*serviceAccount*.json
