@@ -1,10 +1,20 @@
+import asyncio
+import datetime
+import gc
 import io
 import json
 import os
+import threading
+import time
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from app.server import create_app
 from app.core import security, database
+from app.parsers import build_chapters_summary, parse_chapters_from_text
+from app.routers import books as books_router
+from app.services import book_service, cache_service
 
 TEST_UID = "test_user_e2e_123"
 
@@ -246,15 +256,22 @@ class TestSystemAndConfigFlow:
 
 
 class TestBookAndChapterLifecycle:
-    def test_parse_book_txt(self, client):
+    def test_parse_import_txt(self, client):
         content = "Chương 1: Mở đầu\nĐây là câu thứ nhất. Đây là câu thứ hai.\n===\nChương 2: Diễn biến\nNội dung chương 2."
         files = {"file": ("test_story.txt", io.BytesIO(content.encode("utf-8")), "text/plain")}
-        res = client.post("/api/parse-book", files=files)
+        res = client.post("/api/parse-import", data={"userId": TEST_UID}, files=files,
+                          headers={"Authorization": "Bearer mock_valid_token"})
         assert res.status_code == 200
         data = res.json()
         assert data["title"] == "test_story"
         assert len(data["chapters"]) == 2
         assert data["chapters"][0]["title"] == "Chương 1: Mở đầu"
+
+    def test_parse_import_rejects_unsupported_extension(self, client):
+        files = {"file": ("test.exe", b"binarycontent", "application/octet-stream")}
+        res = client.post("/api/parse-import", data={"userId": TEST_UID}, files=files,
+                          headers={"Authorization": "Bearer mock_valid_token"})
+        assert res.status_code == 415
 
     def test_upload_story_via_api_key_registers_library_entry(self, client, monkeypatch):
         import app.routers.books as books_mod
@@ -394,6 +411,302 @@ class TestBookAndChapterLifecycle:
 
         # Clean up
         client.delete(f"/api/stories/{TEST_UID}/{story_id}/storage", headers=headers)
+
+
+AUTH = {"Authorization": "Bearer mock_valid_token"}
+BOOK_ID = "book1"
+FILENAME = "book1.txt"
+STORY_DOC = f"users/{TEST_UID}/stories/{BOOK_ID}"
+MASTER = f"users/{TEST_UID}/files/{FILENAME}"
+STORY_PREFIX = f"users/{TEST_UID}/stories/{BOOK_ID}"
+
+
+class _RecordingBlob(_MockBlob):
+    def __init__(self, path, backend):
+        super().__init__(path, backend._files)
+        self._backend = backend
+
+    def _record(self):
+        self._backend.threads.add(threading.get_ident())
+        time.sleep(self._backend.delay)
+
+    def exists(self):
+        self._record()
+        return super().exists()
+
+    def download_as_bytes(self):
+        self._record()
+        return super().download_as_bytes()
+
+    def upload_from_filename(self, filename, content_type=None):
+        self._record()
+        self._backend.uploads.append(self.path)
+        super().upload_from_filename(filename, content_type)
+
+    def upload_from_string(self, data, content_type=None):
+        self._record()
+        self._backend.uploads.append(self.path)
+        super().upload_from_string(data, content_type)
+
+    def delete(self):
+        self._record()
+        super().delete()
+
+
+class _RecordingStorage(_MockStorageBackend):
+    def __init__(self):
+        super().__init__()
+        self.uploads = []
+        self.threads = set()
+        self.delay = 0
+
+    def blob(self, path):
+        return _RecordingBlob(path, self)
+
+    def delete_prefix(self, prefix):
+        self.threads.add(threading.get_ident())
+        super().delete_prefix(prefix)
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    storage = _RecordingStorage()
+    for module in (database, books_router, book_service):
+        monkeypatch.setattr(module, "storage", storage)
+    # A contended asyncio primitive stays bound to the loop that contended it.
+    monkeypatch.setattr(cache_service, "_storage_io_semaphore", asyncio.Semaphore(4))
+    monkeypatch.setattr(cache_service, "_firestore_io_semaphore", asyncio.Semaphore(4))
+    monkeypatch.setattr(book_service, "_book_rewrite_semaphore", asyncio.Semaphore(1))
+    monkeypatch.setattr(security, "_import_semaphore", asyncio.Semaphore(1))
+    return storage
+
+
+def _story():
+    return books_router.db_admin._store[STORY_DOC]
+
+
+def _book_text(total):
+    return "\n\n===\n\n".join(f"Chương {i}\nNội dung {i}." for i in range(total))
+
+
+def _seed_book(client, storage, total):
+    """Seed a book through the rewrite path, so every stored object is consistent."""
+    storage._files[MASTER] = _book_text(total).encode()
+    books_router.db_admin._store[STORY_DOC] = {"title": "Tên thật", "filename": FILENAME}
+    assert _delete(client, []).status_code == 200
+    storage.uploads.clear()
+
+
+def _edit_form(index, content):
+    return {"userId": TEST_UID, "bookId": BOOK_ID, "filename": FILENAME, "chapterIndex": index, "newContent": content}
+
+
+def _update(client, index, content):
+    return client.post("/api/update-chapter", data=_edit_form(index, content), headers=AUTH)
+
+
+def _delete(client, indices):
+    return client.post("/api/delete-chapters", headers=AUTH, data={
+        "userId": TEST_UID, "bookId": BOOK_ID, "filename": FILENAME, "indices": json.dumps(indices)})
+
+
+def _assert_consistent(storage):
+    """Master, segments, metadata and TOC must describe the same chapters; returns them."""
+    chapters = parse_chapters_from_text(storage._files[MASTER].decode())
+    summary = build_chapters_summary(chapters)
+    titles = [item["title"] for item in summary]
+    counts = [item["count"] for item in summary]
+    assert json.loads(storage._files[f"{STORY_PREFIX}/toc.json"]) == {"titles": titles, "counts": counts}
+    story = _story()
+    assert story["totalChapters"] == len(chapters)
+    if not story["isSegmented"]:
+        assert story["chaptersSummary"] == summary
+        return chapters
+    assert story["chapterCounts"] == counts
+    stored = []
+    for index in range(story["segmentsCount"]):
+        stored += json.loads(storage._files[f"{STORY_PREFIX}/segments/v2/seg_{index}.json"])
+    assert [(c["title"], len(c["sentences"])) for c in stored] == list(zip(titles, counts))
+    return chapters
+
+
+class TestChapterMutations:
+    @pytest.mark.parametrize("total", [3, 205])
+    def test_edited_heading_reaches_every_copy_of_the_title(self, client, backend, total):
+        _seed_book(client, backend, total)
+        res = _update(client, 1, "\r\n  Tên mới \r\nCâu một.\r\nCâu hai.")
+        assert res.json() == {"title": "Tên mới", "count": 3, "sentences": ["Tên mới", "Câu một.", "Câu hai."]}
+        assert _assert_consistent(backend)[1]["title"] == "Tên mới"
+
+    def test_edit_uploads_only_the_affected_segment(self, client, backend):
+        _seed_book(client, backend, 205)
+        assert _update(client, 60, "Tên mới\nCâu.").status_code == 200
+        assert sorted(backend.uploads) == sorted([
+            MASTER, f"{STORY_PREFIX}/segments/v2/seg_1.json", f"{STORY_PREFIX}/toc.json"])
+        _assert_consistent(backend)
+
+    @pytest.mark.parametrize("content,delta", [("Một\nA.\n===\nHai\nB.", 1), ("\n===\n", -1)])
+    def test_edit_changing_chapter_count_rewrites_the_book(self, client, backend, content, delta):
+        _seed_book(client, backend, 210)
+        assert _update(client, 60, content).status_code == 200
+        assert len(_assert_consistent(backend)) == 210 + delta
+
+    def test_edit_heals_segments_that_drifted_from_the_master(self, client, backend):
+        _seed_book(client, backend, 205)
+        toc = json.loads(backend._files[f"{STORY_PREFIX}/toc.json"])
+        toc["titles"][150] = "Tên cũ"
+        backend._files[f"{STORY_PREFIX}/toc.json"] = json.dumps(toc).encode()
+        segment = json.loads(backend._files[f"{STORY_PREFIX}/segments/v2/seg_3.json"])
+        segment[0]["title"] = "Tên cũ"
+        backend._files[f"{STORY_PREFIX}/segments/v2/seg_3.json"] = json.dumps(segment).encode()
+        assert _update(client, 0, "Tên mới\nCâu.").status_code == 200
+        _assert_consistent(backend)
+
+    def test_delete_chapters_returns_remaining_and_keeps_title(self, client, backend):
+        _seed_book(client, backend, 205)
+        res = _delete(client, [0, 0, 204, 999])
+        assert res.json()["title"] == "book1"
+        assert [c["title"] for c in res.json()["chapters"]] == [f"Chương {i}" for i in range(1, 204)]
+        assert res.json()["chapters"][0]["count"] == 2
+        _assert_consistent(backend)
+        assert _story()["title"] == "Tên thật"
+
+    def test_errors_keep_their_status(self, client, backend):
+        assert _update(client, 0, "x").status_code == 404
+        _seed_book(client, backend, 2)
+        assert _update(client, 9, "x").status_code == 400
+        content = {"userId": TEST_UID, "bookId": BOOK_ID, "filename": FILENAME, "chapterIndex": 9}
+        assert client.post("/api/get-chapter-content", data=content, headers=AUTH).status_code == 400
+
+    def test_master_is_recovered_from_segments(self, client, backend):
+        _seed_book(client, backend, 205)
+        del backend._files[MASTER]
+        assert _update(client, 0, "Tên mới\nCâu.").status_code == 200
+        assert len(_assert_consistent(backend)) == 205
+
+
+def _run_concurrently(*requests):
+    async def main():
+        transport = httpx.ASGITransport(app=create_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers=AUTH, timeout=60) as http:
+            responses = await asyncio.gather(*(http.request(*args, **kwargs) for args, kwargs in requests))
+            jobs = [job["task"] for job in books_router._import_jobs.values() if "task" in job]
+            await asyncio.gather(*jobs)
+            return threading.get_ident(), responses
+    return asyncio.run(main())
+
+
+def _request(*args, **kwargs):
+    return args, kwargs
+
+
+def _append_request(title, background):
+    return _request("POST", "/api/append-chapters", json={
+        "userId": TEST_UID, "bookId": BOOK_ID, "filename": FILENAME, "background": background,
+        "chapters": [{"title": title, "content": f"{title}\nCâu."}]})
+
+
+class TestConcurrentMutations:
+    @pytest.mark.parametrize("background", [False, True])
+    @pytest.mark.parametrize("total", [4, 205])
+    def test_no_edit_is_lost(self, client, backend, total, background):
+        _seed_book(client, backend, total)
+        backend.delay = 0.01
+        _, responses = _run_concurrently(
+            _request("POST", "/api/update-chapter", data=_edit_form(0, "Sửa 0\nCâu.")),
+            _append_request("Chương nối", background),
+            _request("POST", "/api/update-chapter", data=_edit_form(total - 1, "Sửa cuối\nCâu.")),
+            _request("POST", "/api/delete-chapters", data={
+                "userId": TEST_UID, "bookId": BOOK_ID, "filename": FILENAME, "indices": "[1]"}),
+            _request("POST", "/api/update-chapter", data=_edit_form(0, "Sửa 0 lần hai\nCâu.")),
+        )
+        assert [r.status_code for r in responses] == [200, 202 if background else 200, 200, 200, 200]
+        titles = [chapter["title"] for chapter in _assert_consistent(backend)]
+        assert len(titles) == total
+        assert titles[0] == "Sửa 0 lần hai"
+        assert "Chương 1" not in titles
+        assert {"Sửa cuối", "Chương nối"} <= set(titles)
+
+    def test_deleted_story_is_not_resurrected_by_a_queued_append(self, client, backend):
+        _seed_book(client, backend, 205)
+        backend.delay = 0.01
+        _run_concurrently(
+            _request("POST", "/api/update-chapter", data=_edit_form(0, "Sửa\nCâu.")),
+            _request("DELETE", f"/api/stories/{TEST_UID}/{BOOK_ID}/storage", params={"filename": FILENAME}),
+            _append_request("Chương nối", True),
+        )
+        assert backend._files == {}
+        assert STORY_DOC not in books_router.db_admin._store
+
+    def test_locks_are_released_and_forgotten(self, client, backend):
+        _seed_book(client, backend, 3)
+        _run_concurrently(*(
+            _request("POST", "/api/update-chapter", data=_edit_form(i, f"Sửa {i}\nCâu.")) for i in range(3)))
+        gc.collect()
+        assert len(cache_service._book_locks) == 0
+
+    def test_storage_calls_stay_off_the_event_loop(self, client, backend):
+        _seed_book(client, backend, 205)
+        backend.threads.clear()
+        story = f"/api/stories/{TEST_UID}/{BOOK_ID}"
+        webp = {"file": ("a.webp", b"RIFF", "image/webp")}
+        requests = [
+            _request("POST", "/api/update-chapter", data=_edit_form(0, "Sửa\nCâu.")),
+            _request("POST", "/api/get-chapter-content", data=_edit_form(0, "")),
+            _request("GET", f"{story}/export-text"),
+            _request("PUT", f"{story}/images/manifest", json={"images": []}),
+            _request("POST", f"{story}/images", data={"imageId": "img_12345678"}, files=webp),
+            _request("DELETE", f"{story}/images/img_12345678"),
+            _request("DELETE", f"{story}/images"),
+            _request("DELETE", f"{story}/storage", params={"filename": FILENAME}),
+        ]
+        for request in requests:
+            loop_thread, (response,) = _run_concurrently(request)
+            assert response.status_code == 200, response.text
+            assert backend.threads and loop_thread not in backend.threads
+            backend.threads.clear()
+
+
+class TestLegacyMigration:
+    @pytest.fixture(autouse=True)
+    def legacy_story(self, backend):
+        backend._files[MASTER] = _book_text(210).encode()
+        books_router.db_admin._store[STORY_DOC] = {
+            "title": "Tên thật", "isSegmented": True, "segmentFormatVersion": 1, "segmentSize": 100}
+        yield
+        assert book_service._active_migrations == set()
+
+    def _migrate(self, client):
+        return client.post(f"/api/stories/{TEST_UID}/{BOOK_ID}/migrate", params={"filename": FILENAME}, headers=AUTH)
+
+    def test_success_becomes_ready_and_keeps_title(self, client, backend):
+        assert self._migrate(client).status_code == 202
+        assert _story()["segmentationState"] == "ready"
+        assert _story()["title"] == "Tên thật"
+        assert _story()["segmentsCount"] == 5
+        res = self._migrate(client)
+        assert (res.status_code, res.json()) == (200, {"status": "ready", "isSegmented": True})
+
+    def test_failure_is_recorded_and_can_be_retried(self, client, backend):
+        master = backend._files.pop(MASTER)
+        assert self._migrate(client).status_code == 202
+        assert _story()["segmentationState"] == "failed"
+        backend._files[MASTER] = master
+        assert self._migrate(client).status_code == 202
+        assert _story()["segmentationState"] == "ready"
+
+    @pytest.mark.parametrize("age_seconds,state", [(None, "ready"), (600, "ready"), (10, "processing")])
+    def test_interrupted_migration_restarts_once_stale(self, client, age_seconds, state):
+        started = age_seconds and datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age_seconds)
+        _story().update(segmentationState="processing", segmentationStartedAt=started)
+        assert self._migrate(client).status_code == 202
+        assert _story()["segmentationState"] == state
+
+    def test_story_deleted_while_queued_stays_deleted(self):
+        del books_router.db_admin._store[STORY_DOC]
+        book_service._active_migrations.add((TEST_UID, BOOK_ID))
+        asyncio.run(book_service.migrate_legacy_book_to_segments(TEST_UID, BOOK_ID, FILENAME))
+        assert STORY_DOC not in books_router.db_admin._store
 
 
 class TestImageManifestAndMedia:

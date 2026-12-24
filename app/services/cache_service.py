@@ -7,6 +7,7 @@ import asyncio
 import logging
 import tempfile
 import threading
+import weakref
 from collections import OrderedDict
 from fastapi import UploadFile
 
@@ -28,9 +29,19 @@ set_import_semaphore(_import_semaphore)
 _storage_io_semaphore = asyncio.Semaphore(STORAGE_IO_CONCURRENCY)
 _firestore_io_semaphore = asyncio.Semaphore(FIRESTORE_IO_CONCURRENCY)
 
+# Lock order: import semaphore -> book lock -> rewrite semaphore.
+# Whole-book rewrites hold every chapter in RAM, so only one may run at a time.
+_book_rewrite_semaphore = asyncio.Semaphore(1)
+_book_locks = weakref.WeakValueDictionary()
+
+
+def book_lock(*key: str) -> asyncio.Lock:
+    """Return the lock for a (userId, bookId) key; it is dropped once nobody holds or awaits it."""
+    return _book_locks.setdefault(key, asyncio.Lock())
+
 # Legacy source disk cache
 _legacy_source_cache = OrderedDict()
-_legacy_source_cache_locks = {}
+_legacy_source_cache_locks = weakref.WeakValueDictionary()
 _legacy_source_cache_guard = threading.RLock()
 
 
@@ -126,7 +137,8 @@ def _get_or_download_legacy_source(download, user_id: str, filename: str):
 
 def _invalidate_legacy_source_cache(user_id: str, filename: str):
     key = _legacy_source_cache_key(user_id, filename)
-    with _legacy_source_cache_guard:
+    # Wait for an in-flight download, or it would cache the superseded file afterwards.
+    with _legacy_source_cache_lock(key), _legacy_source_cache_guard:
         entry = _legacy_source_cache.pop(key, None)
     if entry and os.path.exists(entry[0]):
         try:
