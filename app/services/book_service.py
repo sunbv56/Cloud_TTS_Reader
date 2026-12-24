@@ -17,6 +17,7 @@ from app.core.config import (
 )
 from app.parsers.base import detect_text_encoding
 from app.parsers import (
+    MissingSegmentError,
     UNTITLED_CHAPTER,
     parse_chapters_from_file,
     parse_chapters_from_text,
@@ -267,9 +268,13 @@ def _fetch_book_source(user_id: str, book_id: Optional[str], blob, target_path: 
 
 async def _download_book_source(user_id, book_id, filename, tmp_path, request_id):
     blob = storage.bucket().blob(f"users/{user_id}/files/{filename}")
-    if not await _run_storage(
-        "storage.fetch_book_source", _fetch_book_source, user_id, book_id, blob, tmp_path, request_id=request_id
-    ):
+    try:
+        found = await _run_storage(
+            "storage.fetch_book_source", _fetch_book_source, user_id, book_id, blob, tmp_path, request_id=request_id
+        )
+    except MissingSegmentError:
+        raise BookEditError("Book segments are incomplete", 409)
+    if not found:
         raise BookEditError("File not found", 404)
     return blob
 

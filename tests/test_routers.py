@@ -595,11 +595,13 @@ def _book_master(count):
 
 @pytest.fixture
 def book_env(monkeypatch):
+    from app.core import database
     from app.services import book_service
 
     backend = _BookBackend()
     monkeypatch.setattr(book_service, "storage", backend)
     monkeypatch.setattr(book_service, "db_admin", backend)
+    monkeypatch.setattr(database, "storage", backend)
     return backend
 
 
@@ -870,3 +872,32 @@ def test_streamed_oversize_body_is_cut_off_without_content_length(monkeypatch, m
         monkeypatch, method, path, extra + [("authorization", "Bearer ok")], chunks, allow=True,
     )
     assert status == 413 and reads < 500
+
+
+def test_missing_segment_is_a_conflict_for_edits_and_reads_and_writes_nothing(book_env, toc_client):
+    book = _seed_book(book_env, 260)
+    del book_env.objects[f"users/u1/files/{book}.txt"]
+    del book_env.objects[f"users/u1/stories/{book}/segments/v2/seg_3.json"]
+    base = {"userId": "u1", "bookId": book, "filename": f"{book}.txt"}
+
+    edit = toc_client.post("/api/update-chapter", data={**base, "chapterIndex": "0", "newContent": "Mới"})
+    assert edit.status_code == 409 and "segments" in edit.json()["error"]
+    read = toc_client.post("/api/get-chapter-content", data={**base, "chapterIndex": "0"})
+    assert read.status_code == 409 and "segments" in read.json()["error"]
+    delete = toc_client.post("/api/delete-chapters", data={**base, "indices": "[0]"})
+    assert delete.status_code == 409
+    assert book_env.uploads == []
+
+
+def test_export_text_rebuilds_from_segments_and_reports_a_missing_one(book_env, toc_client, monkeypatch):
+    from app.routers import books
+    monkeypatch.setattr(books, "firebase_admin_initialized", True)
+    book = _seed_book(book_env, 260)
+    del book_env.objects[f"users/u1/files/{book}.txt"]
+    exported = toc_client.get(f"/api/stories/u1/{book}/export-text")
+    assert exported.status_code == 200 and exported.headers["X-Export-Source"] == "reconstructed"
+    assert "Chương 260" in exported.text
+
+    del book_env.objects[f"users/u1/stories/{book}/segments/v2/seg_3.json"]
+    broken = toc_client.get(f"/api/stories/u1/{book}/export-text")
+    assert broken.status_code == 409 and broken.json()["missingSegment"] == 3
