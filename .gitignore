@@ -20,6 +20,8 @@ Thumbs.db
 *.json
 !static/manifest.json
 !fly.toml
+!/firebase.json
+!/firestore.indexes.json
 
 
 # Data / Temporary
@@ -35,3 +37,8 @@ memory/
 *_backup*.*
 *.mp3
 tests/output_samples/
+
+# Service account keys: keep last so no rule above re-includes them
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceAccount*.json
