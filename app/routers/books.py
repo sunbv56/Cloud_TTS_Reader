@@ -729,7 +729,7 @@ async def get_story_toc(request: Request, userId: str, storyId: str):
         return JSONResponse({"error": "Failed to load TOC", "retryable": True}, status_code=503)
     unavailable = JSONResponse({"error": "Table of contents is temporarily unavailable", "retryable": True}, status_code=503)
     try:
-        if dirty and meta.get("filename"):
+        if dirty and not meta.get("isSegmented") and meta.get("filename"):
             titles, counts = await _toc_from_master(userId, meta, _request_id(request))
         else:
             titles, counts = await _toc_from_metadata(userId, storyId, meta, bucket, _request_id(request))

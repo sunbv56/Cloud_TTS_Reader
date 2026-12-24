@@ -1102,3 +1102,38 @@ def test_legacy_book_without_a_story_doc_still_reports_404_after_a_failed_write(
         asyncio.run(book_service.delete_book_chapters("u1", "legacy", "legacy.txt", [0]))
     response = toc_client.get("/api/stories/u1/legacy/toc")
     assert response.status_code == 404
+
+
+def test_dirty_segmented_book_gets_its_toc_from_the_segments_the_reader_shows(book_env, toc_client):
+    import asyncio
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    book_env.fail(f"stories/{book}/segments/v2/seg_5.json")
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.append_prepared_chapters(
+            "u1", book, f"{book}.txt", [{"title": "Thêm", "content": "Thêm\n\nNội dung."}]
+        ))
+    stored = book_env.text(f"users/u1/stories/{book}/toc.json")
+    response = toc_client.get(f"/api/stories/u1/{book}/toc")
+    assert response.status_code == 200 and len(response.json()["titles"]) == 260
+    assert book_env.text(f"users/u1/stories/{book}/toc.json") == stored
+
+
+def test_stale_chapter_total_on_a_dirty_book_repairs_then_conflicts_once(book_env):
+    import asyncio
+    from app.services import book_service
+    from app.services.book_service import BookEditError
+
+    book = _seed_book(book_env, 260)
+    book_env.fail(f"stories/{book}/segments/v2/seg_5.json")
+    with pytest.raises(RuntimeError):
+        asyncio.run(book_service.append_prepared_chapters(
+            "u1", book, f"{book}.txt", [{"title": "Thêm", "content": "Thêm\n\nNội dung."}]
+        ))
+    with pytest.raises(BookEditError) as conflict:
+        asyncio.run(book_service.delete_book_chapters("u1", book, f"{book}.txt", [0], expected_total=260))
+    assert conflict.value.status_code == 409
+    assert book_env.docs["users", "u1", "stories", book].get("dirtyOp") is None
+    asyncio.run(book_service.delete_book_chapters("u1", book, f"{book}.txt", [0], expected_total=261))
+    assert book_env.docs["users", "u1", "stories", book]["totalChapters"] == 260

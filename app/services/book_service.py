@@ -295,6 +295,9 @@ async def _edit_book(user_id: str, book_id: str, filename: str, request_id: Opti
         chapters = await _run_blocking(
             "parse_existing_book", parse_chapters_from_file, tmp_path, request_id=request_id
         )
+        # Positions are only meaningful against a book whose master, segments and TOC agree.
+        if (await _read_story_meta(user_id, book_id, request_id)).get("dirtyOp"):
+            await _rewrite_book(user_id, book_id, filename, blob, tmp_path, chapters, request_id)
         yield blob, tmp_path, chapters
 
 
