@@ -179,14 +179,6 @@ async def get_memory_stats():
     return JSONResponse(stats)
 
 
-@router.post("/api/system/memory-trim")
-async def trigger_memory_trim():
-    """Manually force garbage collection and return pages to OS."""
-    from app.core.memory import _reclaim_memory
-    _reclaim_memory()
-    return {"status": "ok", "message": "Memory trim executed"}
-
-
 @router.get("/.well-known/appspecific/com.chrome.devtools.json")
 async def suppress_devtools_404():
     return {}
