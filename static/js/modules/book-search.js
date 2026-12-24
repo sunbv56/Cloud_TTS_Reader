@@ -617,6 +617,11 @@ export async function createBookSearch(host) {
         setAvailable(available) {
             entries.forEach(node => { node.hidden = !available; });
         },
+        // Kept results point at chapter and sentence positions, which any book change can move.
+        invalidate() {
+            stop();
+            searches.clear();
+        },
         reset() {
             close({ restoreFocus: false });
             searches.clear();

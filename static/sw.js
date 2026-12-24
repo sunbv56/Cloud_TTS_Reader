@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v39-edit-total';
+const CACHE_NAME = 'cloud-tts-v40-search-invalidate';
 const ASSETS = [
     '/',
     '/static/index.html',

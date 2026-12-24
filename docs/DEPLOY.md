@@ -74,6 +74,27 @@ Biến đi kèm:
 - `EDGE_CACHE_DIR`: để trống là tắt. File cache chứa nội dung sách dạng chữ thường, không mã hóa, và chỉ bị xóa khi cache dọn bớt dung lượng. Chọn thư mục mà người khác không đọc được.
 - `EDGE_CACHE_MAX_BYTES`: mặc định 1 GiB. Bằng 0 hoặc nhỏ hơn là không giới hạn.
 
+## Bật/tắt theo RAM của server
+
+Mọi tính năng nặng mặc định tắt. Số RAM dưới đây đo trên máy phát triển với Firestore/B2 giả lập, chưa đo trên server thật.
+
+| Biến | 256 MB | 512 MB | 4 GB |
+|---|---|---|---|
+| `ENABLE_CONTENT_SEARCH` | `0` | `1` | `1` |
+| `EDGE_CACHE_DIR` | để trống | đặt nếu có ổ đĩa lâu dài | đặt |
+| `BAMBU_ENABLED` | `0` | `0` | `1` |
+| `ENABLE_COSMOS` | `0` | `0` (chưa đo) | `1` |
+| `MAX_UPLOAD_BYTES` | nên giảm còn `12582912` (12 MB) | giữ 25 MB | giữ 25 MB, có thể tăng sau khi đo |
+
+Truyện lớn (một người dùng, một thao tác):
+
+| Truyện | RAM đỉnh của app | 256 MB | 512 MB |
+|---|---|---|---|
+| 2.000 chương, 10 MB | ~126 MB | chạy được | chạy được |
+| 5.000 chương, 26 MB | ~256 MB | **bị kill khi xóa chương** | chạy được |
+
+Sửa, xóa và nối chương nạp cả truyện vào RAM, nên RAM tăng theo dung lượng file.
+
 ## Nâng cấp thư viện
 
 `requirements.txt` ghim đúng phiên bản đã chạy qua test. Riêng `edge-tts` để khoảng `>=7.4.2,<8`:

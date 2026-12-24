@@ -5613,6 +5613,7 @@ async function confirmMergeChapters() {
         }
 
         STATE.libraryTocCache.delete(bookId);
+        bookSearch?.invalidate();
         closeMergeModal();
 
         updateLoadingProgress(55, null, tr('merge-syncing-meta', 'Đang đồng bộ mục lục & tiến độ...'), tr('upload-init', 'Khởi tạo'));
@@ -7313,6 +7314,7 @@ async function flushChapterDelete() {
 
         const data = await response.json();
         STATE.libraryTocCache.delete(batch.bookId);
+        bookSearch?.invalidate();
 
         // Calculate total chunks from metadata chapters
         const newTotalChunks = data.chapters.reduce((sum, ch) => sum + (ch.count || 0), 0);
@@ -7360,6 +7362,7 @@ async function flushChapterDelete() {
 
 async function reloadBookChapterList(batch) {
     STATE.libraryTocCache.delete(batch.bookId);
+    bookSearch?.invalidate();
     if (STATE.currentBookId !== batch.bookId) return;
     const response = await authFetch(`/api/stories/${encodeURIComponent(batch.uid)}/${encodeURIComponent(batch.bookId)}/toc`, { timeoutMs: 15_000 });
     if (!response.ok) return;
@@ -9923,6 +9926,7 @@ async function saveChapterEdit() {
         }
         if (response.ok) {
             STATE.libraryTocCache.delete(STATE.currentBookId);
+            bookSearch?.invalidate();
             // Update local state
             const chapter = STATE.currentBook.chapters[editingChapterIndex];
             if (chapter) {
