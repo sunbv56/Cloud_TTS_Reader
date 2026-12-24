@@ -634,3 +634,17 @@ def test_failed_toc_write_is_not_reported_as_success(book_env):
     with pytest.raises(RuntimeError):
         asyncio.run(book_service.update_book_chapter("u1", book, f"{book}.txt", 5, _chapter_text(6, "Đổi tiêu đề")))
     assert book_env.docs["users", "u1", "stories", book].get("dirtyOp")
+
+
+def test_dirty_segmented_book_is_searched_from_segments_and_not_cached(search_env):
+    import json
+    search_env.add_book(
+        "b", "Chương 1\nnội dung cũ", updated="1", isSegmented=True, segmentsCount=1,
+        segmentFormatVersion=2, chapterCounts=[1], totalChapters=1, dirtyOp="edit",
+    )
+    search_env.objects["users/u1/stories/b/segments/v2/seg_0.json"] = json.dumps(
+        [{"title": "Chương 1", "sentences": ["kho báu mới"]}]
+    ).encode("utf-8")
+    data = search_env.run("kho bau", "b")
+    assert [hit["snippet"] for hit in data["results"]] == ["kho báu mới"]
+    assert list(search_env.cache_dir.glob("*.db")) == []

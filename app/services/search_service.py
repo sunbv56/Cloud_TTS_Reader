@@ -139,6 +139,7 @@ class BookSource:
     segment_version: int
     chapter_counts: Optional[list]
     removals: int
+    marker: Optional[tuple] = None
 
 
 def _cache_dir() -> str:
@@ -158,7 +159,8 @@ def _book_key(user_id: str, book_id: str) -> str:
 def _index_path(source: BookSource, stamp: str) -> str:
     book = _book_key(source.user_id, source.book_id)
     version = _digest(
-        INDEX_FORMAT, source.path, stamp, source.segments_count, source.segment_version, source.chapter_counts
+        INDEX_FORMAT, source.path, stamp, source.segments_count, source.segment_version, source.chapter_counts,
+        source.marker,
     )
     return os.path.join(_cache_dir(), f"{book}-{version}.db")
 
@@ -326,7 +328,7 @@ def _file_digest(path: str) -> str:
 
 
 async def _ensure_index(source: BookSource, cancel: threading.Event) -> str:
-    if source.stamp:
+    if source.stamp and not source.marker:
         target = _index_path(source, source.stamp)
         if await asyncio.to_thread(_touch, target):
             return target
@@ -335,15 +337,21 @@ async def _ensure_index(source: BookSource, cancel: threading.Event) -> str:
             raise SearchCancelled()
         master = os.path.join(_cache_dir(), f"source-{uuid.uuid4().hex}.tmp")
         try:
-            try:
-                await _run_storage(
-                    "search.download_source", storage.bucket().blob(source.path).download_to_filename, master
-                )
-            except Exception as exc:
-                if not (source.stamp and source.segments_count and is_storage_not_found(exc)):
-                    raise
+            if source.marker:
+                # A pending write means this index must not outlive the search that built it.
+                target = os.path.join(_cache_dir(), f"{_book_key(source.user_id, source.book_id)}-{uuid.uuid4().hex}.db")
+            if source.marker and source.segments_count:
                 master = None
-            if not source.stamp:
+            else:
+                try:
+                    await _run_storage(
+                        "search.download_source", storage.bucket().blob(source.path).download_to_filename, master
+                    )
+                except Exception as exc:
+                    if not (source.stamp and source.segments_count and is_storage_not_found(exc)):
+                        raise
+                    master = None
+            if not source.stamp and not source.marker:
                 # Nothing in Firestore says when this book changed, so only its bytes can.
                 target = _index_path(source, await asyncio.to_thread(_file_digest, master))
                 if await asyncio.to_thread(_touch, target):
@@ -436,20 +444,25 @@ async def _load_source(user_id: str, book_id: str) -> BookSource:
         segment_version=_positive_int(story.get("segmentFormatVersion")),
         chapter_counts=story.get("chapterCounts") if segments_count else None,
         removals=removals,
+        marker=(story.get("dirtyOp"), story.get("dirtyTotal"), story.get("dirtyDigest")) if story.get("dirtyOp") else None,
     )
 
 
 async def _search_book(source: BookSource, query: Query, limit: int, cancel: threading.Event) -> List[dict]:
     path = await _ensure_index(source, cancel)
     try:
-        return await asyncio.to_thread(_scan_index, path, query, limit, cancel)
-    except SearchCancelled:
-        raise
-    except Exception as exc:
-        logger.warning("search_index_rebuild story_id=%s error=%s", source.book_id, type(exc).__name__)
-        await asyncio.to_thread(_remove, path)
-        path = await _ensure_index(source, cancel)
-        return await asyncio.to_thread(_scan_index, path, query, limit, cancel)
+        try:
+            return await asyncio.to_thread(_scan_index, path, query, limit, cancel)
+        except SearchCancelled:
+            raise
+        except Exception as exc:
+            logger.warning("search_index_rebuild story_id=%s error=%s", source.book_id, type(exc).__name__)
+            await asyncio.to_thread(_remove, path)
+            path = await _ensure_index(source, cancel)
+            return await asyncio.to_thread(_scan_index, path, query, limit, cancel)
+    finally:
+        if source.marker:
+            await asyncio.to_thread(_remove, path)
 
 
 async def _display_title(source: BookSource) -> str:
