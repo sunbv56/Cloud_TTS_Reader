@@ -7,7 +7,12 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.core.database import db_admin, storage
-from app.core.security import _authorization_error_async
+from app.core.security import (
+    RequestBodyRefused,
+    _authorization_error_async,
+    _capped_request,
+    _refuse_unauthenticated,
+)
 from app.routers.books import _valid_story_id
 from app.services import search_service
 
@@ -40,16 +45,14 @@ def _is_encodable(text: str) -> bool:
 
 @router.post("/api/search/content")
 async def search_content(request: Request):
-    # No account has an empty id, so a genuine caller gets 403 here and anyone else is refused before the body is read.
-    caller_error = await _authorization_error_async(request, "")
-    if caller_error and caller_error.status_code != 403:
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
         return caller_error
-    raw = bytearray()
     try:
-        async for chunk in request.stream():
-            raw += chunk
-            if len(raw) > MAX_BODY_BYTES:
-                return JSONResponse({"error": "Request body is too large"}, status_code=413)
+        raw = await _capped_request(request, MAX_BODY_BYTES).body()
+    except RequestBodyRefused as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+    try:
         body = json.loads(raw)
     except Exception:
         return _bad_request("Invalid JSON payload")

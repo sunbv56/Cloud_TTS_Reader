@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request, Response, Form, UploadFile, File, BackgroundTasks, Query
 from fastapi.responses import StreamingResponse, JSONResponse
+from starlette.datastructures import UploadFile as FormUploadFile
 
 from app.core import security
 from app.core.config import (
@@ -25,6 +26,9 @@ from app.core.config import (
 )
 from app.core.database import db_admin, storage, firebase_admin_initialized, is_storage_not_found, firestore
 from app.core.security import (
+    RequestBodyRefused,
+    _capped_request,
+    _refuse_unauthenticated,
     _request_id,
     _authorization_error_async,
     _serialized_import_route,
@@ -89,6 +93,41 @@ router = APIRouter(tags=["Books"])
 
 IMPORT_JOB_TTL_SECONDS = 3600
 _import_jobs: dict = {}
+MULTIPART_OVERHEAD_BYTES = 1024 * 1024
+MAX_COVERS_BODY_BYTES = 256 * 1024
+MAX_MANIFEST_BODY_BYTES = 256 * 1024
+
+
+async def _read_import_form(request: Request, max_bytes: int):
+    try:
+        return await _capped_request(request, max_bytes + MULTIPART_OVERHEAD_BYTES).form(
+            max_part_size=max_bytes, max_fields=20
+        )
+    except RequestBodyRefused as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+    except Exception as exc:
+        return JSONResponse({"error": f"Form payload error: {exc}"}, status_code=400)
+
+
+async def _read_import_form_with_fields(request: Request, max_bytes: int, max_fields: int):
+    try:
+        return await _capped_request(request, max_bytes + MULTIPART_OVERHEAD_BYTES).form(
+            max_part_size=max_bytes, max_fields=max_fields
+        )
+    except RequestBodyRefused as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+    except Exception as exc:
+        logger.warning("append_chapters_form_parse_failed error=%s", exc)
+        return JSONResponse({"error": f"Form payload error: {exc}"}, status_code=400)
+
+
+async def _read_json_body(request: Request, max_bytes: int):
+    try:
+        return await _capped_request(request, max_bytes).json()
+    except RequestBodyRefused as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON payload"}, status_code=400)
 
 
 class _ImportRejected(Exception):
@@ -105,12 +144,18 @@ def _prune_import_jobs():
 
 @router.post("/api/upload-story")
 @_serialized_import_route
-async def upload_story(
-    request: Request,
-    userId: str = Form(...),
-    file: UploadFile = File(...),
-    background: bool = Form(False)
-):
+async def upload_story(request: Request):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    form = await _read_import_form(request, MAX_UPLOAD_BYTES)
+    if isinstance(form, JSONResponse):
+        return form
+    userId = str(form.get("userId") or "")
+    file = form.get("file")
+    background = str(form.get("background") or "").lower() in ("1", "true", "yes")
+    if not userId or not isinstance(file, FormUploadFile):
+        return JSONResponse({"error": "userId and file are required"}, status_code=400)
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
@@ -321,11 +366,17 @@ async def _import_story(userId: str, filename, tmp_path: str, story_id: str, sto
 
 @router.post("/api/parse-import")
 @_serialized_import_route
-async def parse_import(
-    request: Request,
-    userId: str = Form(...),
-    file: UploadFile = File(...)
-):
+async def parse_import(request: Request):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    form = await _read_import_form(request, MAX_APPEND_BYTES)
+    if isinstance(form, JSONResponse):
+        return form
+    userId = str(form.get("userId") or "")
+    file = form.get("file")
+    if not userId or not isinstance(file, FormUploadFile):
+        return JSONResponse({"error": "userId and file are required"}, status_code=400)
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
@@ -393,12 +444,16 @@ async def _run_append_job(job: dict, user_id: str, book_id: str, filename: str, 
 @router.post("/api/append-chapters")
 @_serialized_import_route
 async def append_chapters(request: Request):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
     content_type = request.headers.get("content-type", "").lower()
     background = False
     if "application/json" in content_type:
-        try:
-            body = await request.json()
-        except Exception:
+        body = await _read_json_body(request, MAX_APPEND_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        if not isinstance(body, dict):
             return JSONResponse({"error": "Invalid JSON payload"}, status_code=400)
         user_id = str(body.get("userId") or "")
         book_id = str(body.get("bookId") or "")
@@ -406,11 +461,9 @@ async def append_chapters(request: Request):
         raw_chapters = body.get("chapters")
         background = bool(body.get("background"))
     else:
-        try:
-            form = await request.form(max_part_size=MAX_APPEND_BYTES, max_fields=2000)
-        except Exception as exc:
-            logger.warning("append_chapters_form_parse_failed error=%s", exc)
-            return JSONResponse({"error": f"Form payload error: {exc}"}, status_code=400)
+        form = await _read_import_form_with_fields(request, MAX_APPEND_BYTES, 2000)
+        if isinstance(form, JSONResponse):
+            return form
         user_id = str(form.get("userId") or "")
         book_id = str(form.get("bookId") or "")
         filename = str(form.get("filename") or "")
@@ -869,10 +922,18 @@ async def get_image_manifest(request: Request, userId: str, storyId: str):
 
 
 @router.post("/api/stories/{userId}/covers")
-async def get_story_covers(request: Request, userId: str, payload: dict):
+async def get_story_covers(request: Request, userId: str):
     """Manifests + cover URLs for many books in one request (Home/library).
     `etags` maps bookId -> the manifest ETag the client already holds; those
     books come back as notModified without the manifest body."""
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    payload = await _read_json_body(request, MAX_COVERS_BODY_BYTES)
+    if isinstance(payload, JSONResponse):
+        return payload
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "Invalid JSON payload"}, status_code=400)
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error
@@ -915,7 +976,15 @@ async def get_story_covers(request: Request, userId: str, payload: dict):
 
 
 @router.put("/api/stories/{userId}/{storyId}/images/manifest")
-async def put_image_manifest(request: Request, userId: str, storyId: str, manifest: dict):
+async def put_image_manifest(request: Request, userId: str, storyId: str):
+    caller_error = await _refuse_unauthenticated(request)
+    if caller_error:
+        return caller_error
+    manifest = await _read_json_body(request, MAX_MANIFEST_BODY_BYTES)
+    if isinstance(manifest, JSONResponse):
+        return manifest
+    if not isinstance(manifest, dict):
+        return JSONResponse({"error": "Image manifest must be a JSON object"}, status_code=400)
     auth_error = await _authorization_error_async(request, userId)
     if auth_error:
         return auth_error

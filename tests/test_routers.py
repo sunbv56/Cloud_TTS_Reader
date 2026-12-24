@@ -176,6 +176,11 @@ def search_env(monkeypatch, tmp_path):
         return None
 
     monkeypatch.setattr(search, "_authorization_error_async", allow)
+
+    async def no_refusal(request):
+        return None
+
+    monkeypatch.setattr(search, "_refuse_unauthenticated", no_refusal)
     backend.client = TestClient(create_app())
     backend.cache_dir = tmp_path
 
@@ -792,3 +797,76 @@ def test_delete_without_a_chapter_total_still_works(book_env, toc_client):
     })
     assert response.status_code == 200
     assert len(parse_chapters_from_text(book_env.text(f"users/u1/files/{book}.txt"))) == 2
+
+
+def _raw_request(monkeypatch, method, path, headers, chunks, allow=False):
+    """Drive the ASGI app directly and count how many body chunks the server pulled."""
+    import asyncio
+    from app.server import create_app
+    from app.routers import books
+    from app.core import security
+
+    if allow:
+        async def permit(request, user_id):
+            return None
+        monkeypatch.setattr(books, "_authorization_error_async", permit)
+        monkeypatch.setattr(security, "_authorization_error_async", permit)
+    monkeypatch.setenv("ENABLE_CONTENT_SEARCH", "false")
+    reads, sent = [], []
+
+    async def receive():
+        reads.append(1)
+        if len(reads) > len(chunks):
+            return {"type": "http.disconnect"}
+        return {"type": "http.request", "body": chunks[len(reads) - 1], "more_body": len(reads) < len(chunks)}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method, "scheme": "http",
+        "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+        "headers": [(name.lower().encode(), value.encode()) for name, value in headers],
+        "client": ("test", 1), "server": ("test", 80),
+    }
+    asyncio.run(create_app()(scope, receive, send))
+    status = next(message["status"] for message in sent if message["type"] == "http.response.start")
+    return status, len(reads)
+
+
+_BODY_ROUTES = [
+    ("POST", "/api/append-chapters", [("content-type", "application/json")]),
+    ("POST", "/api/stories/u1/covers", [("content-type", "application/json")]),
+    ("PUT", "/api/stories/u1/b1/images/manifest", [("content-type", "application/json")]),
+    ("POST", "/api/upload-story", [("content-type", "multipart/form-data; boundary=x")]),
+    ("POST", "/api/parse-import", [("content-type", "multipart/form-data; boundary=x")]),
+]
+
+
+@pytest.mark.parametrize("method,path,extra", _BODY_ROUTES)
+@pytest.mark.parametrize("auth", [[], [("authorization", "Bearer nope")], [("x-api-key", "nope")]])
+def test_anonymous_callers_are_refused_before_any_body_is_read(monkeypatch, method, path, extra, auth):
+    from app.core import security
+    chunks = [b"x" * 1024] * 2000
+    status, reads = _raw_request(monkeypatch, method, path, extra + auth, chunks)
+    assert status == 401 and reads == 0
+    assert not security._import_semaphore.locked()
+
+
+@pytest.mark.parametrize("method,path,extra", _BODY_ROUTES)
+def test_declared_oversize_body_is_refused_before_reading(monkeypatch, method, path, extra):
+    status, reads = _raw_request(
+        monkeypatch, method, path,
+        extra + [("content-length", str(10 ** 9)), ("authorization", "Bearer ok")],
+        [b"x"], allow=True,
+    )
+    assert status == 413 and reads == 0
+
+
+@pytest.mark.parametrize("method,path,extra", _BODY_ROUTES)
+def test_streamed_oversize_body_is_cut_off_without_content_length(monkeypatch, method, path, extra):
+    chunks = [b"x" * (1024 * 1024)] * 500
+    status, reads = _raw_request(
+        monkeypatch, method, path, extra + [("authorization", "Bearer ok")], chunks, allow=True,
+    )
+    assert status == 413 and reads < 500

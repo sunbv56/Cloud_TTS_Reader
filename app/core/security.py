@@ -8,6 +8,7 @@ import logging
 from functools import wraps
 from fastapi import Request, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.requests import Request as StarletteRequest
 from app.core import google_lite as auth  # verify_id_token without firebase-admin
 
 from app.core.config import (
@@ -108,6 +109,43 @@ def _authorization_error(request: Request, user_id: str):
 async def _authorization_error_async(request: Request, user_id: str):
     """Keep Firebase token verification off the event loop on hot read routes."""
     return await asyncio.to_thread(_authorization_error, request, user_id)
+
+
+class RequestBodyRefused(Exception):
+    def __init__(self, message: str, status_code: int):
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+
+
+async def _refuse_unauthenticated(request: Request):
+    """Error for a caller who holds no valid credential; checked before the body is read.
+    A genuine caller asking for an empty user id gets 403, so only that passes."""
+    error = await _authorization_error_async(request, "")
+    return error if error is not None and error.status_code != 403 else None
+
+
+def _capped_request(request: Request, max_bytes: int) -> StarletteRequest:
+    """The same request, but reading more than max_bytes raises RequestBodyRefused."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        if not declared.isdigit():
+            raise RequestBodyRefused("Invalid Content-Length", 400)
+        if int(declared) > max_bytes:
+            raise RequestBodyRefused(f"Request body exceeds the {max_bytes} byte limit", 413)
+    received = 0
+    receive = request.receive
+
+    async def limited_receive():
+        nonlocal received
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > max_bytes:
+                raise RequestBodyRefused(f"Request body exceeds the {max_bytes} byte limit", 413)
+        return message
+
+    return StarletteRequest(request.scope, limited_receive)
 
 
 def _serialized_import_route(route):
