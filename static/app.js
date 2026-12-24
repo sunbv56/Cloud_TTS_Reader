@@ -5727,7 +5727,7 @@ async function loadBookFromStorage(bookId, bookData, { autoPlay = true } = {}) {
                 objectKey: `users/${STATE.user.uid}/files/${filename}`
             });
             // The server parses the stored file itself; downloading it here only
-            // to upload it back to /api/parse-book cost seconds on every open.
+            // only to upload it back for parsing cost seconds on every open.
             const parseRes = await authFetch(`/api/stories/${encodeURIComponent(STATE.user.uid)}/${encodeURIComponent(bookId)}/parsed?filename=${encodeURIComponent(filename)}`, {
                 signal: loadController.signal,
                 timeoutMs: 60_000
