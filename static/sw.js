@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v32-thanhoa-v3-default';
+const CACHE_NAME = 'cloud-tts-v33-append-background-job';
 const ASSETS = [
     '/',
     '/static/index.html',

@@ -5489,13 +5489,21 @@ async function confirmMergeChapters() {
                 userId: STATE.user.uid,
                 bookId: bookId,
                 filename: filename,
-                chapters: chapters
+                chapters: chapters,
+                background: true
             })
         });
-        const data = await response.json().catch(() => ({}));
+        let data = await response.json().catch(() => ({}));
         if (!response.ok) {
             const errorMsg = data.error || (Array.isArray(data.detail) ? data.detail.map(d => d.msg).join(', ') : data.detail) || 'Không thể nối chương.';
             throw new Error(errorMsg);
+        }
+        if (response.status === 202 && data.jobId) {
+            data = await waitForImportJob(STATE.user.uid, data.jobId, (progress) => {
+                if (progress && typeof progress.percent === 'number') {
+                    updateLoadingProgress(progress.percent, null, progress.message || null, tr('merging', 'Đang nối chương'));
+                }
+            });
         }
 
         STATE.libraryTocCache.delete(bookId);
@@ -5690,7 +5698,7 @@ async function loadBookFromStorage(bookId, bookData) {
 const IMPORT_JOB_POLL_MS = 2_000;
 const IMPORT_JOB_MAX_WAIT_MS = 15 * 60_000;
 
-async function waitForImportJob(uid, jobId) {
+async function waitForImportJob(uid, jobId, onProgress = null) {
     const deadline = Date.now() + IMPORT_JOB_MAX_WAIT_MS;
     let lastError = null;
     while (Date.now() < deadline) {
@@ -5711,6 +5719,9 @@ async function waitForImportJob(uid, jobId) {
             continue;
         }
         const job = await response.json();
+        if (job.progress && typeof onProgress === 'function') {
+            onProgress(job.progress);
+        }
         if (job.status === 'done') return job.result;
         if (job.status === 'failed') throw userFacingError(job.error || tr('import-failed', 'Không thể import sách.'));
     }
