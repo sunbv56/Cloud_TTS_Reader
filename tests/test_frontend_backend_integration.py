@@ -251,8 +251,7 @@ class TestSystemAndConfigFlow:
         assert "python" in stats
 
         trim_res = client.post("/api/system/memory-trim")
-        assert trim_res.status_code == 200
-        assert trim_res.json()["status"] == "ok"
+        assert trim_res.status_code in (404, 405)
 
 
 class TestBookAndChapterLifecycle:

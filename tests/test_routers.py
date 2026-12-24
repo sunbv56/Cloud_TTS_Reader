@@ -102,4 +102,267 @@ def test_lazy_proxies_representation():
     assert "LazyStorageProxy" in repr(st_proxy)
 
 
+class _SearchBackend:
+    """In-memory Firestore documents and storage objects for one search test."""
 
+    def __init__(self):
+        self.docs, self.objects, self.downloads = {}, {}, []
+
+    def collection(self, name):
+        return _SearchRef(self, (name,))
+
+    def bucket(self):
+        return self
+
+    def blob(self, path):
+        return _SearchBlob(self, path)
+
+    def add_book(self, book_id, text, updated="1", **meta):
+        path = f"users/u1/files/{book_id}.txt"
+        self.objects[path] = text.encode("utf-8")
+        self.docs["users", "u1", "stories", book_id] = {
+            "title": book_id, "filename": f"{book_id}.txt", "masterPath": path, "updatedAt": updated, **meta,
+        }
+
+
+class _SearchRef:
+    def __init__(self, backend, path):
+        self.backend, self.path = backend, path
+
+    def document(self, name):
+        return _SearchRef(self.backend, self.path + (name,))
+
+    collection = document
+
+    def get(self):
+        from app.core.google_lite import DocumentSnapshot
+        return DocumentSnapshot(self.backend.docs.get(self.path))
+
+
+class NotFound(Exception):
+    pass
+
+
+class _SearchBlob:
+    def __init__(self, backend, path):
+        self.backend, self.path = backend, path
+
+    def download_as_text(self):
+        self.backend.downloads.append(self.path)
+        if self.path not in self.backend.objects:
+            raise NotFound(self.path)
+        return self.backend.objects[self.path].decode("utf-8")
+
+    def download_to_filename(self, filename):
+        text = self.download_as_text()
+        with open(filename, "wb") as target:
+            target.write(text.encode("utf-8"))
+
+
+@pytest.fixture
+def search_env(monkeypatch, tmp_path):
+    from app.routers import search
+    from app.server import create_app
+    from app.services import search_service
+
+    backend = _SearchBackend()
+    monkeypatch.setenv("ENABLE_CONTENT_SEARCH", "true")
+    for module in (search, search_service):
+        monkeypatch.setattr(module, "db_admin", backend)
+        monkeypatch.setattr(module, "storage", backend)
+    monkeypatch.setattr(search_service, "CONTENT_SEARCH_CACHE_DIR", str(tmp_path))
+
+    async def allow(request, user_id):
+        return None
+
+    monkeypatch.setattr(search, "_authorization_error_async", allow)
+    backend.client = TestClient(create_app())
+    backend.cache_dir = tmp_path
+
+    def run(query, *book_ids, status=200, **extra):
+        response = backend.client.post(
+            "/api/search/content", json={"userId": "u1", "query": query, "bookIds": list(book_ids), **extra}
+        )
+        assert response.status_code == status, response.text
+        return response.json()
+
+    backend.run = run
+    return backend
+
+
+def _marked(result):
+    raw = result["snippet"].encode("utf-16-le")
+    return [raw[start * 2:end * 2].decode("utf-16-le") for start, end in result["ranges"]]
+
+
+def test_content_search_is_absent_when_disabled():
+    import os
+    import subprocess
+    import sys
+    code = (
+        "import sys; from fastapi.testclient import TestClient; from app.server import app; c = TestClient(app);"
+        "assert c.get('/api/features').json() == {'contentSearch': False};"
+        "assert c.post('/api/search/content', json={}).status_code == 404;"
+        "assert not [m for m in sys.modules if m.startswith('app.') and 'search' in m]"
+    )
+    env = {**os.environ, "ENABLE_CONTENT_SEARCH": ""}
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+def test_content_search_feature_flag_enabled(search_env):
+    response = search_env.client.get("/api/features")
+    assert response.json() == {"contentSearch": True}
+    assert response.headers["cache-control"] == "no-store"
+
+
+def test_content_search_requires_auth(monkeypatch):
+    from app.server import create_app
+    monkeypatch.setenv("ENABLE_CONTENT_SEARCH", "true")
+    response = TestClient(create_app()).post(
+        "/api/search/content", json={"userId": "u1", "query": "abc", "bookIds": ["b"]}
+    )
+    assert response.status_code == 401
+
+
+def test_content_search_folding_and_ranges(search_env):
+    import unicodedata
+    search_env.add_book("b", unicodedata.normalize(
+        "NFD", "Chương 1\n---\n😀 İ  Đường   về ĐƯỜNG\nduong thường\n===\n===\nChương 2\nCon đường"
+    ))
+    bare = search_env.run("  DUONG ", "b")
+    assert [(r["chapterIndex"], r["sentenceIndex"]) for r in bare["results"]] == [(0, 1), (0, 2), (1, 1)]
+    assert _marked(bare["results"][0]) == ["Đường", "ĐƯỜNG"]
+    assert bare["results"][2]["chapterTitle"] == unicodedata.normalize("NFD", "Chương 2")
+
+    for query in ("đường", unicodedata.normalize("NFD", "Đường")):
+        accented = search_env.run(query, "b")
+        assert [(r["chapterIndex"], r["sentenceIndex"]) for r in accented["results"]] == [(0, 1), (1, 1)]
+    assert _marked(search_env.run("duong  ve", "b")["results"][0]) == ["Đường về"]
+    assert search_env.run("dương", "b")["results"] == []
+    assert search_env.run("100%_", "b")["results"] == []
+
+
+def test_content_search_long_sentence_snippet(search_env):
+    search_env.add_book("b", "Mở đầu\n" + "chữ 😀 " * 60 + "kho báu cổ " + "nữa " * 30)
+    result = search_env.run("kho bau", "b")["results"][0]
+    assert len(result["snippet"]) <= 160
+    assert _marked(result) == ["kho báu"]
+
+
+def test_content_search_matches_reader_sentences(search_env, tmp_path):
+    from app.parsers import parse_chapters_from_file, split_text_into_chunks
+    long_line = "Câu dài có từ khoá ở giữa. " * 60
+    text = "\n====\n".join(f"Chương {n}\n\n***\n{long_line}\nkhoá {n}\n" for n in range(1, 6))
+    source = tmp_path / "book.txt"
+    source.write_text(text, encoding="utf-8")
+    expected = [
+        (c, s)
+        for c, chapter in enumerate(parse_chapters_from_file(str(source)))
+        for s, sentence in enumerate(split_text_into_chunks(chapter["content"]))
+        if "khoá" in sentence
+    ]
+    search_env.add_book("b", text)
+    results = search_env.run("khoá", "b", limit=100)["results"]
+    assert [(r["chapterIndex"], r["sentenceIndex"]) for r in results] == expected
+
+
+def test_content_search_cache_follows_edits(search_env):
+    search_env.add_book("b", "Chương 1\ncon mèo")
+    search_env.docs["users", "u1", "progress", "b"] = {"title": "Tên cũ"}
+    assert search_env.run("con meo", "b")["results"][0]["bookTitle"] == "Tên cũ"
+    search_env.docs["users", "u1", "progress", "b"] = {"title": "Tên mới"}
+    assert search_env.run("con meo", "b")["results"][0]["bookTitle"] == "Tên mới"
+    assert len(search_env.downloads) == 1
+
+    search_env.add_book("b", "Chương 1\ncon chó", updated="2")
+    assert search_env.run("con meo", "b")["results"] == []
+    assert len(search_env.run("con cho", "b")["results"]) == 1
+    assert len(list(search_env.cache_dir.iterdir())) == 1
+
+
+def test_content_search_legacy_book_without_story_doc(search_env):
+    path = "users/u1/files/old.txt"
+    search_env.docs["users", "u1", "progress", "old"] = {"title": "Cũ", "filename": "old.txt"}
+    search_env.objects[path] = "Chương 1\ncon mèo".encode()
+    assert search_env.run("con meo", "old")["results"][0]["bookTitle"] == "Cũ"
+    search_env.objects[path] = "Chương 1\ncon chó".encode()
+    assert search_env.run("con meo", "old")["results"] == []
+
+
+def test_content_search_uses_segments_when_master_disagrees(search_env):
+    import json
+    meta = {
+        "isSegmented": True, "segmentsCount": 1, "segmentFormatVersion": 2, "totalChapters": 1, "chapterCounts": [3],
+    }
+    search_env.add_book("b", "Chương 1\nkho báu", **meta)
+    search_env.objects["users/u1/stories/b/segments/v2/seg_0.json"] = json.dumps(
+        [{"title": "Chương 1", "sentences": ["Chương 1", "thêm", "kho báu"]}]
+    ).encode()
+    assert search_env.run("kho bau", "b")["results"][0]["sentenceIndex"] == 2
+
+
+def test_content_search_isolates_failures_and_other_users(search_env):
+    search_env.add_book("good", "Chương 1\nkho báu")
+    search_env.add_book("missing", "x")
+    del search_env.objects["users/u1/files/missing.txt"]
+    search_env.objects["users/u2/files/secret.txt"] = "kho báu".encode()
+    for name, path in (("theft", "users/u2/files/secret.txt"), ("dots", "users/u1/../u2/files/secret.txt")):
+        search_env.add_book(name, "x", masterPath=path)
+    search_env.docs["users", "u1", "progress", "sneaky"] = {"filename": "../../u2/files/secret.txt"}
+    data = search_env.run("kho bau", "missing", "theft", "dots", "sneaky", "good")
+    assert data["failedBooks"] == ["missing", "theft", "dots", "sneaky"]
+    assert data["searchedBooks"] == 1
+    assert [r["bookId"] for r in data["results"]] == ["good"]
+    assert not [path for path in search_env.downloads if "u2" in path]
+
+
+def test_content_search_order_and_limits(search_env):
+    text = "Chương 1\n" + "kho báu\n" * 80
+    for name in ("a", "b", "c"):
+        search_env.add_book(name, text)
+    data = search_env.run("kho bau", "c", "a", "b")
+    assert [r["bookId"] for r in data["results"]] == ["c"] * 17 + ["a"] * 17 + ["b"] * 16
+    assert data["truncated"] is True
+    alone = search_env.run("kho bau", "a", limit=100)
+    assert len(alone["results"]) == 80 and alone["truncated"] is False
+    assert len(search_env.run("kho bau", "a")["results"]) == 50
+
+
+def test_content_search_rejects_bad_input(search_env):
+    for query in (" a ", "x" * 101, None):
+        assert "error" in search_env.run(query, "b", status=400)
+    for ids in ([], ["../x"], ["a/b"], [5], ["b"] * 101):
+        assert "error" in search_env.run("abc", *ids, status=400)
+
+
+def test_content_search_busy(search_env, monkeypatch):
+    from app.routers import search
+    for active in ({"u1"}, {"u2", "u3"}):
+        monkeypatch.setattr(search, "_active_users", active)
+        response = search_env.client.post(
+            "/api/search/content", json={"userId": "u1", "query": "abc", "bookIds": ["b"]}
+        )
+        assert response.status_code == 429
+        assert response.json()["retryable"] is True
+        assert int(response.headers["retry-after"]) > 0
+
+
+def test_content_search_cache_evicts_and_recovers(search_env, monkeypatch):
+    from app.services import search_service
+    search_env.add_book("a", "Chương 1\nkho báu")
+    search_env.add_book("b", "Chương 1\nkho báu")
+    search_env.run("kho bau", "a")
+    next(search_env.cache_dir.glob("*.db")).write_bytes(b"broken" * 1000)
+    assert len(search_env.run("kho bau", "a")["results"]) == 1
+    monkeypatch.setattr(search_service, "CONTENT_SEARCH_CACHE_MAX_BYTES", 1)
+    search_env.run("kho bau", "b")
+    assert len(list(search_env.cache_dir.glob("*.db"))) == 1
+
+
+def test_content_search_stops_at_time_budget(search_env, monkeypatch):
+    from app.services import search_service
+    search_env.add_book("b", "Chương 1\nkho báu")
+    monkeypatch.setattr(search_service, "SEARCH_BUDGET_SECONDS", -1)
+    data = search_env.run("kho bau", "b")
+    assert data == {"results": [], "truncated": True, "searchedBooks": 0, "failedBooks": []}

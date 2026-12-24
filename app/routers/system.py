@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from app.core.config import STATIC_DIR
+from app.core.config import STATIC_DIR, content_search_enabled
 from app.core.database import storage
 
 router = APIRouter(tags=["System"])
@@ -57,6 +57,14 @@ async def get_index(request: Request):
 async def api_version():
     return JSONResponse(
         {"version": _ASSET_VERSION},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/features")
+async def api_features():
+    return JSONResponse(
+        {"contentSearch": content_search_enabled()},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -177,14 +185,6 @@ async def get_memory_stats():
                 pass
                 
     return JSONResponse(stats)
-
-
-@router.post("/api/system/memory-trim")
-async def trigger_memory_trim():
-    """Manually force garbage collection and return pages to OS."""
-    from app.core.memory import _reclaim_memory
-    _reclaim_memory()
-    return {"status": "ok", "message": "Memory trim executed"}
 
 
 @router.get("/.well-known/appspecific/com.chrome.devtools.json")

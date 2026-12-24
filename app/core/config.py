@@ -75,6 +75,14 @@ BAMBU_AUTO_DOWNLOAD = os.getenv("BAMBU_AUTO_DOWNLOAD", "1").strip().lower() in (
 DEFAULT_TTS_VOICE = os.getenv("DEFAULT_TTS_VOICE", "vi-VN-HoaiMyNeural").strip() or "vi-VN-HoaiMyNeural"
 MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", str(150 * 1024)))
 
+
+def content_search_enabled() -> bool:
+    return os.getenv("ENABLE_CONTENT_SEARCH", "").strip().lower() in ("1", "true", "yes")
+
+
+CONTENT_SEARCH_CACHE_DIR = os.getenv("CONTENT_SEARCH_CACHE_DIR", "").strip()
+CONTENT_SEARCH_CACHE_MAX_BYTES = int(os.getenv("CONTENT_SEARCH_CACHE_MAX_BYTES", str(1024 * 1024 * 1024)))
+
 # Segmentation settings
 SEGMENT_CHAPTER_SIZE = 50
 SEGMENT_FORMAT_VERSION = 2
