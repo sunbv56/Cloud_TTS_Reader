@@ -2,6 +2,8 @@ fastapi==0.168.4
 uvicorn[standard]==0.58.0
 # Range on purpose: Microsoft regularly breaks old edge-tts releases, so every
 # fresh install takes the newest 7.x. Raise the minimum to force an upgrade.
+# Never go below 7.4.1: older versions end a cut-off stream as if it were
+# complete, which would put truncated audio in the Edge cache.
 edge-tts>=7.4.2,<8
 gTTS==2.5.4
 python-multipart==0.0.37
