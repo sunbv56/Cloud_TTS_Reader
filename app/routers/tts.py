@@ -4,6 +4,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 
 from app.core.config import MAX_DOWNLOAD_CHAPTERS, MAX_DOWNLOAD_SENTENCES
+from app.core import config
 from app.core.security import _verify_bearer_token, _validate_text_size
 from app.services.bambu_provider import (
     get_bambu_voices,
@@ -27,7 +28,12 @@ _EDGE_VOICES = [
 @router.get("/api/voices")
 async def get_voices():
     bambu_enabled = is_bambu_enabled()
+    bambu_voices = get_bambu_voices() if bambu_enabled else []
+    default_voice = config.DEFAULT_TTS_VOICE
+    if default_voice.startswith("bambu:") and not bambu_enabled:
+        default_voice = "vi-VN-HoaiMyNeural"
     return {
+        "default_voice": default_voice,
         "providers": {
             "edge": {
                 "enabled": True,
@@ -36,7 +42,7 @@ async def get_voices():
             "bambu": {
                 "enabled": bambu_enabled,
                 "ready": is_bambu_ready(),
-                "voices": get_bambu_voices() if bambu_enabled else [],
+                "voices": bambu_voices,
             },
         }
     }

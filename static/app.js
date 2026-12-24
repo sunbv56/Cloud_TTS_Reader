@@ -5651,13 +5651,21 @@ async function confirmMergeChapters() {
                 userId: STATE.user.uid,
                 bookId: bookId,
                 filename: filename,
-                chapters: chapters
+                chapters: chapters,
+                background: true
             })
         });
-        const data = await response.json().catch(() => ({}));
+        let data = await response.json().catch(() => ({}));
         if (!response.ok) {
             const errorMsg = data.error || (Array.isArray(data.detail) ? data.detail.map(d => d.msg).join(', ') : data.detail) || 'Không thể nối chương.';
             throw new Error(errorMsg);
+        }
+        if (response.status === 202 && data.jobId) {
+            data = await waitForImportJob(STATE.user.uid, data.jobId, (progress) => {
+                if (progress && typeof progress.percent === 'number') {
+                    updateLoadingProgress(progress.percent, null, progress.message || null, tr('merging', 'Đang nối chương'));
+                }
+            });
         }
 
         STATE.libraryTocCache.delete(bookId);
@@ -5852,7 +5860,7 @@ async function loadBookFromStorage(bookId, bookData) {
 const IMPORT_JOB_POLL_MS = 2_000;
 const IMPORT_JOB_MAX_WAIT_MS = 15 * 60_000;
 
-async function waitForImportJob(uid, jobId) {
+async function waitForImportJob(uid, jobId, onProgress = null) {
     const deadline = Date.now() + IMPORT_JOB_MAX_WAIT_MS;
     let lastError = null;
     while (Date.now() < deadline) {
@@ -5873,6 +5881,9 @@ async function waitForImportJob(uid, jobId) {
             continue;
         }
         const job = await response.json();
+        if (job.progress && typeof onProgress === 'function') {
+            onProgress(job.progress);
+        }
         if (job.status === 'done') return job.result;
         if (job.status === 'failed') throw userFacingError(job.error || tr('import-failed', 'Không thể import sách.'));
     }
@@ -6119,11 +6130,69 @@ function setupDragAndDrop() {
 
 setupDragAndDrop();
 
+// Keeps Bluetooth TWS speakers from engaging their silence noise-gate between chunks.
+// A 25 Hz pure sine at ~-62 dBFS sits below small-speaker roll-off (no hiss/buzz) while staying inside SBC/AAC passband.
+const BT_KEEPALIVE = {
+    ctx: null,
+    osc: null,
+    gain: null,
+    start() {
+        try {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            if (!this.ctx) {
+                this.ctx = new AudioCtx();
+            }
+            if (this.ctx.state !== 'running') {
+                this.ctx.resume().catch(() => {});
+            }
+            if (this.osc) return;
+            const osc = this.ctx.createOscillator();
+            osc.type = 'sine';
+            osc.frequency.value = 25;
+            const gain = this.ctx.createGain();
+            gain.gain.value = 0.0008;
+            osc.connect(gain);
+            gain.connect(this.ctx.destination);
+            osc.start();
+            this.osc = osc;
+            this.gain = gain;
+        } catch {
+            // Ignore autoplay/Web Audio restrictions; TTS playback continues unaffected.
+        }
+    },
+    stop() {
+        try {
+            if (this.osc) {
+                this.osc.stop();
+                this.osc.disconnect();
+                this.osc = null;
+            }
+            if (this.gain) {
+                this.gain.disconnect();
+                this.gain = null;
+            }
+            if (this.ctx && this.ctx.state === 'running') {
+                this.ctx.suspend().catch(() => {});
+            }
+        } catch {
+            this.osc = null;
+            this.gain = null;
+        }
+    }
+};
+
 // Rings, "Nghe tiếp" and the player art follow playback.
 audio.addEventListener('play', updateLibraryHighlight);
 audio.addEventListener('pause', updateLibraryHighlight);
 audio.addEventListener('play', syncTOCNowLabels);
 audio.addEventListener('pause', syncTOCNowLabels);
+audio.addEventListener('play', () => BT_KEEPALIVE.start());
+audio.addEventListener('playing', () => BT_KEEPALIVE.start());
+audio.addEventListener('pause', () => BT_KEEPALIVE.stop());
+audio.addEventListener('ended', () => BT_KEEPALIVE.stop());
+audio.addEventListener('emptied', () => BT_KEEPALIVE.stop());
+window.addEventListener('pagehide', () => BT_KEEPALIVE.stop());
 
 // Between the click and the first chapter: a skeleton for the chosen book
 // instead of the "pick a book" empty state, and its title in the console.
@@ -10265,7 +10334,15 @@ async function loadAvailableVoices() {
             return;
         }
 
-        const desiredVoice = STATE.settings.voice || voiceSelect.value;
+        let hasSavedVoice = false;
+        try {
+            const rawLocal = localStorage.getItem(LOCAL_SETTINGS_KEY);
+            hasSavedVoice = Boolean(rawLocal && JSON.parse(rawLocal)?.voice);
+        } catch (_) {}
+        const serverDefaultVoice = typeof data?.default_voice === 'string' ? data.default_voice.trim() : '';
+        const desiredVoice = (!hasSavedVoice && serverDefaultVoice)
+            ? serverDefaultVoice
+            : (STATE.settings.voice || voiceSelect.value);
         const existingEdgeGroup = voiceSelect.querySelector('optgroup');
         const edgeOptions = existingEdgeGroup
             ? [...existingEdgeGroup.querySelectorAll('option')]
@@ -10279,6 +10356,7 @@ async function loadAvailableVoices() {
 
         const hasDesired = [...voiceSelect.options].some(opt => opt.value === desiredVoice);
         if (hasDesired) {
+            STATE.settings.voice = desiredVoice;
             voiceSelect.value = desiredVoice;
             window.ConsolePlayer?.syncMirrors?.();
         } else {

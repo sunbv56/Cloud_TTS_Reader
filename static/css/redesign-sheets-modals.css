@@ -226,6 +226,12 @@
         border: 1px solid var(--color-line);
     }
 
+    @media (max-width: 480px) {
+        #settings-sheet .set-row .select {
+            width: 100%;
+        }
+    }
+
     #settings-sheet .set-row .select:focus-visible,
     #settings-sheet .btn:focus-visible,
     #settings-sheet .seg > button:focus-visible,

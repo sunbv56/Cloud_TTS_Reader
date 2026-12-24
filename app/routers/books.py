@@ -230,6 +230,8 @@ async def get_import_job(request: Request, jobId: str, userId: str = Query(...))
     if not job or job["userId"] != userId:
         return JSONResponse({"error": "Import job not found"}, status_code=404)
     payload = {"status": job["status"], "storyId": job["storyId"]}
+    if job.get("progress") is not None:
+        payload["progress"] = job["progress"]
     if job["status"] == "done":
         payload["result"] = job["result"]
     elif job["status"] == "failed":
@@ -392,10 +394,40 @@ async def parse_import(
             os.remove(tmp_path)
 
 
+async def _run_append_job(job: dict, user_id: str, book_id: str, filename: str, additions: list, request_id: str):
+    def _on_progress(percent: int, message: str):
+        job["progress"] = {"percent": percent, "message": message}
+        job["updatedAt"] = time.time()
+
+    try:
+        async with security._import_semaphore:
+            result, error = await _append_prepared_chapters(
+                user_id, book_id, filename, additions, request_id=request_id, on_progress=_on_progress
+            )
+        if error:
+            job["status"] = "failed"
+            try:
+                job["error"] = json.loads(error.body).get("error") or "Append failed."
+            except Exception:
+                job["error"] = "Append failed."
+            logger.warning("append_chapters_job_failed request_id=%s book_id=%s error=%s", request_id, book_id, job["error"])
+        else:
+            job["result"] = result
+            job["status"] = "done"
+    except Exception:
+        logger.exception("append_chapters_job_exception request_id=%s book_id=%s", request_id, book_id)
+        job["status"] = "failed"
+        job["error"] = "Append failed on the server. Please try again."
+    finally:
+        job["updatedAt"] = time.time()
+        job.pop("task", None)
+
+
 @router.post("/api/append-chapters")
 @_serialized_import_route
 async def append_chapters(request: Request):
     content_type = request.headers.get("content-type", "").lower()
+    background = False
     if "application/json" in content_type:
         try:
             body = await request.json()
@@ -405,6 +437,7 @@ async def append_chapters(request: Request):
         book_id = str(body.get("bookId") or "")
         filename = str(body.get("filename") or "")
         raw_chapters = body.get("chapters")
+        background = bool(body.get("background"))
     else:
         try:
             form = await request.form(max_part_size=MAX_APPEND_BYTES, max_fields=2000)
@@ -414,6 +447,7 @@ async def append_chapters(request: Request):
         user_id = str(form.get("userId") or "")
         book_id = str(form.get("bookId") or "")
         filename = str(form.get("filename") or "")
+        background = str(form.get("background") or "").lower() in ("1", "true", "yes")
         chapters_raw = form.get("chapters")
         if isinstance(chapters_raw, str):
             try:
@@ -448,8 +482,25 @@ async def append_chapters(request: Request):
         logger.warning("append_chapters_validation_failed error=%s", exc)
         return JSONResponse({"error": str(exc)}, status_code=400)
 
+    request_id = _request_id(request)
+    if background:
+        _prune_import_jobs()
+        job_id = uuid.uuid4().hex
+        job = {
+            "userId": user_id,
+            "storyId": book_id,
+            "status": "processing",
+            "progress": {"percent": 20, "message": "Đang bắt đầu nối chương..."},
+            "updatedAt": time.time(),
+        }
+        _import_jobs[job_id] = job
+        job["task"] = asyncio.create_task(
+            _run_append_job(job, user_id, book_id, filename, additions, request_id)
+        )
+        return JSONResponse({"status": "processing", "jobId": job_id, "storyId": book_id}, status_code=202)
+
     result, error = await _append_prepared_chapters(
-        user_id, book_id, filename, additions, request_id=_request_id(request)
+        user_id, book_id, filename, additions, request_id=request_id
     )
     if error:
         logger.warning("append_chapters_processing_failed error=%s", error)
