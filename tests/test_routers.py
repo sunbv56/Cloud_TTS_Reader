@@ -1279,3 +1279,265 @@ def test_update_fits_the_limit_for_multibyte_vietnamese(book_env, toc_client, mo
     assert accepted.status_code == 200, accepted.text
     too_long = toc_client.post("/api/update-chapter", data={**data, "newContent": "ộ" * 3001})
     assert too_long.status_code == 413
+
+
+def _stored_chapters(backend, book):
+    from app.parsers import parse_chapters_from_text
+    return parse_chapters_from_text(backend.text(f"users/u1/files/{book}.txt"))
+
+
+def _assert_layout_matches(backend, book):
+    import json
+    from app.parsers import _build_segment_data, partition_chapters
+    chapters = _stored_chapters(backend, book)
+    _, counts = _build_segment_data(chapters)
+    toc = json.loads(backend.text(f"users/u1/stories/{book}/toc.json"))
+    meta = backend.docs["users", "u1", "stories", book]
+    assert toc == {"titles": [chapter["title"] for chapter in chapters], "counts": counts}
+    assert meta["chapterCounts"] == counts and meta["totalChapters"] == len(chapters)
+    assert meta.get("dirtyOp") is None
+    for index, part in enumerate(partition_chapters(chapters)):
+        data, _ = _build_segment_data(part)
+        assert json.loads(backend.text(f"users/u1/stories/{book}/segments/v2/seg_{index}.json")) == data
+
+
+def _uploads_of(book, segments):
+    return sorted(
+        [f"users/u1/files/{book}.txt", f"users/u1/stories/{book}/toc.json"]
+        + [f"users/u1/stories/{book}/segments/v2/seg_{index}.json" for index in segments]
+    )
+
+
+def _run_edit(book, operation):
+    import asyncio
+    from app.services import book_service
+    if operation[0] == "delete":
+        return asyncio.run(book_service.delete_book_chapters("u1", book, f"{book}.txt", operation[1]))
+    return asyncio.run(book_service.update_book_chapter("u1", book, f"{book}.txt", operation[1], operation[2]))
+
+
+def test_streamed_edits_and_deletes_across_segment_boundaries_match_the_model(book_env):
+    from app.parsers import parse_chapters_from_text
+
+    book = _seed_book(book_env, 260)
+    model = _stored_chapters(book_env, book)
+    steps = [
+        ("update", 49, _chapter_text(50, "Biên 49.")),
+        ("update", 50, _chapter_text(51, "Biên 50.")),
+        ("update", 10, "Tách một\n\n===\n\nTách hai."),
+        ("delete", [49, 50]),
+        ("delete", [120, 200]),
+        ("update", 199, "   "),
+        ("delete", [0, 254]),
+    ]
+    for operation in steps:
+        _run_edit(book, operation)
+        if operation[0] == "delete":
+            model = [chapter for index, chapter in enumerate(model) if index not in operation[1]]
+        else:
+            model[operation[1]:operation[1] + 1] = parse_chapters_from_text(operation[2])
+        assert _stored_chapters(book_env, book) == model
+        _assert_layout_matches(book_env, book)
+
+
+@pytest.mark.parametrize("operation, segments", [
+    (("delete", [120]), [2, 3, 4, 5]),
+    (("delete", [259]), [5]),
+    (("delete", [0]), [0, 1, 2, 3, 4, 5]),
+    (("update", 75, "Sửa."), [1]),
+    (("update", 49, "Một\n\n===\n\nHai."), [0, 1, 2, 3, 4, 5]),
+])
+def test_only_the_segments_from_the_first_changed_one_are_uploaded(book_env, operation, segments):
+    book = _seed_book(book_env, 260)
+    _run_edit(book, operation)
+    assert sorted(book_env.uploads) == _uploads_of(book, segments)
+    _assert_layout_matches(book_env, book)
+
+
+def test_metadata_that_disagrees_with_the_master_forces_a_full_rewrite(book_env):
+    import json
+    from app.parsers import parse_chapters_from_text
+
+    toc_path = "users/u1/stories/{}/toc.json"
+    book = _seed_book(book_env, 260, "m1")
+    toc = json.loads(book_env.text(toc_path.format(book)))
+    toc["titles"][3] = "Lệch tiêu đề"
+    book_env.put(toc_path.format(book), json.dumps(toc))
+    _run_edit(book, ("update", 200, "Sửa 200."))
+    assert sorted(book_env.uploads) == _uploads_of(book, range(6))
+    _assert_layout_matches(book_env, book)
+
+    book = _seed_book(book_env, 260, "m2")
+    book_env.docs["users", "u1", "stories", book]["chapterCounts"][7] += 1
+    _run_edit(book, ("update", 200, "Sửa 200."))
+    assert sorted(book_env.uploads) == _uploads_of(book, range(6))
+    _assert_layout_matches(book_env, book)
+
+    book = _seed_book(book_env, 260, "m3")
+    toc = json.loads(book_env.text(toc_path.format(book)))
+    toc["titles"][230] = "Lệch sau đoạn sửa"
+    book_env.put(toc_path.format(book), json.dumps(toc))
+    _run_edit(book, ("update", 200, "Sửa 200."))
+    assert sorted(book_env.uploads) == _uploads_of(book, range(6))
+    _assert_layout_matches(book_env, book)
+    assert parse_chapters_from_text(book_env.text(f"users/u1/files/{book}.txt"))[200]["content"] == "Sửa 200."
+
+
+def test_a_segment_failure_during_delete_is_repaired_by_the_next_delete(book_env):
+    import asyncio
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    model = _stored_chapters(book_env, book)
+    book_env.fail(f"stories/{book}/segments/v2/seg_3.json")
+    with pytest.raises(RuntimeError):
+        _run_edit(book, ("delete", [10]))
+    assert book_env.docs["users", "u1", "stories", book].get("dirtyOp") == "rewrite"
+
+    model = [chapter for index, chapter in enumerate(model) if index != 10]
+    asyncio.run(book_service.delete_book_chapters("u1", book, f"{book}.txt", [0], expected_total=259))
+    model = model[1:]
+    assert _stored_chapters(book_env, book) == model
+    _assert_layout_matches(book_env, book)
+
+
+def test_streamed_segment_uploads_never_run_more_than_four_at_once(book_env, monkeypatch):
+    import threading
+    import time
+    from app.services import book_service
+
+    book = _seed_book(book_env, 600)
+    lock, active, peak = threading.Lock(), [0], [0]
+    original = book_service._upload_json_blob
+
+    def tracked(blob, payload, *args, **kwargs):
+        if "/segments/" not in blob.path:
+            return original(blob, payload, *args, **kwargs)
+        with lock:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        try:
+            time.sleep(0.03)
+            return original(blob, payload, *args, **kwargs)
+        finally:
+            with lock:
+                active[0] -= 1
+
+    monkeypatch.setattr(book_service, "_upload_json_blob", tracked)
+    _run_edit(book, ("delete", [0]))
+    assert len([path for path in book_env.uploads if "/segments/" in path]) == 12
+    assert 2 <= peak[0] <= book_service.SEGMENT_UPLOAD_CONCURRENCY
+    _assert_layout_matches(book_env, book)
+
+
+def test_a_failed_segment_upload_waits_for_the_others_before_the_book_is_released(book_env, monkeypatch):
+    import threading
+    import time
+    from app.services import book_service
+    from app.services.cache_service import book_lock
+
+    book = _seed_book(book_env, 600)
+    lock, counts = threading.Lock(), {"started": 0, "finished": 0, "active": 0}
+    original = book_service._upload_json_blob
+
+    def tracked(blob, payload, *args, **kwargs):
+        if "/segments/" not in blob.path:
+            return original(blob, payload, *args, **kwargs)
+        with lock:
+            counts["started"] += 1
+            counts["active"] += 1
+        try:
+            time.sleep(0.1)
+            return original(blob, payload, *args, **kwargs)
+        finally:
+            with lock:
+                counts["finished"] += 1
+                counts["active"] -= 1
+
+    monkeypatch.setattr(book_service, "_upload_json_blob", tracked)
+    book_env.fail(f"stories/{book}/segments/v2/seg_1.json")
+    with pytest.raises(RuntimeError):
+        _run_edit(book, ("delete", [0]))
+    assert counts["active"] == 0 and counts["started"] == counts["finished"] > 1
+    assert not book_lock("u1", book).locked()
+
+
+def test_cancelled_delete_waits_for_its_segment_uploads_before_releasing_the_book(book_env, monkeypatch):
+    import asyncio
+    import threading
+    from app.services import book_service
+    from app.services.cache_service import book_lock
+
+    book = _seed_book(book_env, 260)
+    started, release, finished = threading.Event(), threading.Event(), []
+    original = book_service._upload_json_blob
+
+    def gated(blob, payload, *args, **kwargs):
+        if "/segments/" not in blob.path:
+            return original(blob, payload, *args, **kwargs)
+        started.set()
+        release.wait(5)
+        original(blob, payload, *args, **kwargs)
+        finished.append(blob.path)
+
+    monkeypatch.setattr(book_service, "_upload_json_blob", gated)
+
+    async def scenario():
+        task = asyncio.create_task(book_service.delete_book_chapters("u1", book, f"{book}.txt", [0]))
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        task.cancel()
+        threading.Timer(0.2, release.set).start()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return len(finished), book_lock("u1", book).locked()
+
+    uploaded, locked = asyncio.run(scenario())
+    assert uploaded >= 1 and not locked
+
+
+def test_edits_and_deletes_never_load_the_whole_chapter_list(book_env, monkeypatch):
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("whole-book parse used during an edit")
+
+    monkeypatch.setattr(book_service, "parse_chapters_from_file", refuse)
+    _run_edit(book, ("update", 5, "Không tải hết."))
+    _run_edit(book, ("delete", [120]))
+    _run_edit(book, ("delete", [0]))
+    _assert_layout_matches(book_env, book)
+
+
+def test_the_dirty_marker_is_set_before_the_master_moves_and_cleared_last(book_env, monkeypatch):
+    from app.services import book_service
+
+    book = _seed_book(book_env, 260)
+    key = ("users", "u1", "stories", book)
+    markers = []
+    original = book_service._upload_master
+
+    def recording(blob, file_path, user_id, filename):
+        markers.append(book_env.docs[key].get("dirtyOp"))
+        return original(blob, file_path, user_id, filename)
+
+    monkeypatch.setattr(book_service, "_upload_master", recording)
+    _run_edit(book, ("update", 5, "Đánh dấu."))
+    _run_edit(book, ("delete", [3]))
+    assert markers == ["edit", "rewrite"]
+    assert book_env.docs[key].get("dirtyOp") is None
+
+
+def test_a_stale_total_on_a_large_book_uploads_nothing(book_env):
+    import asyncio
+    from app.services import book_service
+    from app.services.book_service import BookEditError
+
+    book = _seed_book(book_env, 260)
+    before = book_env.text(f"users/u1/files/{book}.txt")
+    with pytest.raises(BookEditError) as conflict:
+        asyncio.run(book_service.delete_book_chapters("u1", book, f"{book}.txt", [3], expected_total=259))
+    assert conflict.value.status_code == 409
+    assert book_env.uploads == [] and book_env.text(f"users/u1/files/{book}.txt") == before
