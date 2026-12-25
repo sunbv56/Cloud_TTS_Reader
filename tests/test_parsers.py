@@ -102,3 +102,17 @@ Nội dung chương 2 tại đây.
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
+
+
+def test_separator_lines_inside_an_imported_chapter_are_neutralised():
+    from app.parsers.txt_parser import parse_chapters_from_text
+    chapter = chapter_from_text("Chương 1\n===\nNội dung\n  ====  \nTiếp", "Fallback")
+    assert "===" not in chapter["content"]
+    assert [item["content"] for item in parse_chapters_from_text(chapter["content"])] == [chapter["content"]]
+
+
+def test_leading_bom_is_not_kept_in_a_chapter():
+    from app.parsers.txt_parser import parse_chapters_from_text
+    chapters = parse_chapters_from_text("\ufeff\ufeffChương 1\n\nNội dung")
+    assert chapters == [{"title": "Chương 1", "content": "Chương 1\n\nNội dung"}]
+    assert chapter_from_text("\ufeffChương 2\n\nabc", "Fallback")["content"] == "Chương 2\n\nabc"

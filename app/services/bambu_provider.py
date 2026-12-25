@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import sys
-import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +22,7 @@ from typing import AsyncGenerator
 from weakref import WeakKeyDictionary
 
 from app.core import config
+from app.services.audio_cache import prune, write_atomic
 
 logger = logging.getLogger("cloud_tts_reader")
 
@@ -546,52 +546,12 @@ def _read_cache_hit(cache_path: str) -> bytes | None:
         return None
 
 
-def _prune_cache_if_needed(cache_dir: str, max_bytes: int) -> None:
+def _write_cache_and_prune(cache_path: str, mp3_bytes: bytes, cache_dir: str, max_bytes: int) -> None:
+    write_atomic(cache_path, mp3_bytes)
     if max_bytes <= 0:
         return
     with _cache_prune_lock:
-        entries: list[tuple[float, int, str]] = []
-        total = 0
-        for root, _dirs, files in os.walk(cache_dir):
-            for name in files:
-                if name.startswith(".") or not name.endswith(".mp3"):
-                    continue
-                full = os.path.join(root, name)
-                try:
-                    st = os.stat(full)
-                except OSError:
-                    continue
-                total += st.st_size
-                entries.append((st.st_mtime, st.st_size, full))
-        if total <= max_bytes:
-            return
-        target = int(max_bytes * 0.8)
-        entries.sort(key=lambda item: item[0])
-        for _mtime, size, path in entries:
-            if total <= target:
-                break
-            try:
-                os.unlink(path)
-                total -= size
-            except OSError:
-                continue
-
-
-def _write_cache_and_prune(cache_path: str, mp3_bytes: bytes, cache_dir: str, max_bytes: int) -> None:
-    subdir = os.path.dirname(cache_path)
-    os.makedirs(subdir, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".mp3", dir=subdir)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(mp3_bytes)
-        os.replace(tmp_path, cache_path)
-    except BaseException:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
-    _prune_cache_if_needed(cache_dir, max_bytes)
+        prune(cache_dir, max_bytes, ".mp3")
 
 
 def _resolve_voice(voice: str) -> dict[str, str]:

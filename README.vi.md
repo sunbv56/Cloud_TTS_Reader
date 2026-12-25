@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/ci.yml"><img src="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/ci.yml/badge.svg" alt="CI Pipeline Status"></a>
-  <img src="https://img.shields.io/badge/Python-3.10%2B-blue?logo=python" alt="Python 3.10+">
+  <a href="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/fly-deploy.yml"><img src="https://github.com/sunbv56/Cloud_TTS_Reader/actions/workflows/fly-deploy.yml/badge.svg" alt="Test and Deploy Status"></a>
+  <img src="https://img.shields.io/badge/Python-3.12-blue?logo=python" alt="Python 3.12">
   <img src="https://img.shields.io/badge/FastAPI-0.100%2B-009688?logo=fastapi" alt="FastAPI">
   <img src="https://img.shields.io/badge/Audio-MSE%20Streaming-orange" alt="MSE Streaming">
   <img src="https://img.shields.io/badge/PWA-Ready-purple?logo=pwa" alt="PWA Ready">
@@ -27,7 +27,7 @@
 
 - ⚡ **Truyền phát âm thanh liền mạch (Gapless Playback)**: Chuyển đổi văn bản thành giọng nói thời gian thực từng câu thông qua Microsoft Edge TTS và phát trực tiếp vào bộ đệm MediaSource (MSE) của trình duyệt mà không bị khựng giữa các câu.
 - 🚀 **Tải MP3 Ngoại Tuyến Siêu Tốc 50 Workers**: Tăng tốc tối đa tải audiobook ngoại tuyến với cơ chế cửa sổ trượt (sliding window) điều phối song song lên đến 50 luồng tải đồng thời.
-- 📚 **Hỗ Trợ Đa Định Dạng Sách**: Đọc và bóc tách cấu trúc các tệp TXT dung lượng lớn (hỗ trợ đầy đủ UTF-8, UTF-16, UTF-8-BOM, Windows-1258 tiếng Việt), EPUB và tài liệu PDF.
+- 📚 **Hỗ Trợ Đa Định Dạng Sách**: Đọc và bóc tách cấu trúc các tệp TXT dung lượng lớn (UTF-8, UTF-8-BOM, UTF-16 có BOM), EPUB và tài liệu PDF.
 - 🧩 **Kiến Trúc Phân Đoạn Chương Thông Minh (Segmentation)**: Tự động phân chia các bộ truyện khổng lồ (từ vài trăm đến hàng ngàn chương) thành từng đoạn 50 chương nhẹ nhàng, giúp tải trang ngay lập tức và tiết kiệm tối đa RAM.
 - 🛡️ **Tương Thích Tuyệt Đối Với Brave & AdBlock**: Đồng bộ dữ liệu qua giao thức HTTP Long-Polling (`experimentalForceLongPolling`), không bao giờ bị các tiện ích chặn quảng cáo hoặc trình duyệt Brave chặn kết nối (`ERR_BLOCKED_BY_CLIENT`).
 - 🎨 **Giao Diện UI/UX Pro Max**: Chế độ nền tối Glassmorphism sang trọng, bộ chọn chủ đề màu phong phú, trình phát mini nổi thông minh và chuyển động mượt mà với GSAP 3.
@@ -50,9 +50,9 @@ graph TD
     Client <-->|Truyền nhận Chunks & Tải trước| WS
     WS <-->|Nhóm Worker Bất đồng bộ| EdgeTTS
     Client <-->|REST API /api/*| FastAPI
-    FastAPI <-->|Boto3 / S3 API| B2
+    FastAPI <-->|API tương thích S3| B2
     Client <-->|Đồng bộ Long-Polling| Firestore
-    FastAPI <-->|Admin SDK| Firestore
+    FastAPI <-->|REST API| Firestore
 ```
 
 ---
@@ -64,7 +64,8 @@ Cloud_TTS_Reader/
 ├── app/                        # Gói Backend Kiến trúc Module
 │   ├── core/                   # Cấu hình, Cơ sở dữ liệu, Quản lý Bộ nhớ & Bảo mật
 │   │   ├── config.py           # Giới hạn tài nguyên, số lượng worker & quota
-│   │   ├── database.py         # Kết nối Firebase Admin & Storage Adapter
+│   │   ├── database.py         # Kết nối Firestore & Storage Adapter
+│   │   ├── google_lite.py      # Client REST gọn nhẹ cho Firebase Auth & Firestore
 │   │   ├── memory.py           # Thu hồi bộ nhớ RAM rác (malloc_trim)
 │   │   └── security.py         # Xác thực Bearer Token & kiểm duyệt dữ liệu tải lên
 │   ├── parsers/                # Bộ Phân Tích Định Dạng Sách
@@ -74,13 +75,18 @@ Cloud_TTS_Reader/
 │   │   └── txt_parser.py       # Phân tích chương TXT bằng Regex thông minh
 │   ├── routers/                # Bộ Định Tuyến API (FastAPI Routers)
 │   │   ├── books.py            # CRUD truyện, xóa/sửa/nối chương, tải phân đoạn
+│   │   ├── cosmos.py           # Trang /cosmos tùy chọn (ENABLE_COSMOS)
 │   │   ├── system.py           # Kiểm tra sức khỏe hệ thống & phân phối cấu hình
 │   │   ├── tts.py              # API tải MP3 REST & các endpoint TTS
 │   │   └── ws_tts.py           # Xử lý luồng âm thanh thời gian thực qua WebSocket
 │   └── services/               # Xử Lý Nghiệp Vụ Chính
+│       ├── bambu_provider.py   # Giọng Bambu offline tùy chọn (BAMBU_ENABLED)
 │       ├── book_service.py     # Lưu trữ phân đoạn chương & chuyển đổi dữ liệu cũ
 │       ├── cache_service.py    # Điều phối Threadpool & bộ nhớ đệm LRU cho file nguồn
+│       ├── image_cache.py      # LRU trong RAM cho ảnh & manifest
 │       └── tts_service.py      # Trình tạo luồng TTS có kiểm soát & lược đồ dữ liệu
+├── cosmos/                     # Giao diện Cosmos & server Node.js chạy riêng (tùy chọn)
+├── docs/DEPLOY.md              # Hướng dẫn deploy
 ├── main.py                     # Cổng vào chính & tương thích ngược Facade
 ├── storage_adapter.py          # Bộ điều hợp lưu trữ đám mây B2 / S3 / Firebase Storage
 ├── static/                     # Giao Diện Người Dùng (Frontend Hiện Đại)
@@ -96,7 +102,7 @@ Cloud_TTS_Reader/
 │   ├── test_routers.py         # Kiểm tra toàn bộ endpoint REST & WebSocket
 │   ├── test_storage_adapter.py # Kiểm tra tính kiên cường khi tải tệp từ B2 Storage
 │   └── test_tts_service.py     # Kiểm tra tính hợp lệ dữ liệu & độ dài câu
-└── .github/workflows/ci.yml    # Luồng tích hợp tự động GitHub Actions CI
+└── .github/workflows/          # ci.yml (test), fly-deploy.yml (test xong mới deploy)
 ```
 
 ---
@@ -104,7 +110,7 @@ Cloud_TTS_Reader/
 ## 🚀 Hướng Dẫn Cài Đặt & Khởi Chạy
 
 ### 1. Yêu cầu hệ thống
-- **Python 3.10 trở lên**
+- **Python 3.12** (các thư viện đã ghim cần tối thiểu 3.11)
 - **pip** và công cụ môi trường ảo **virtualenv**
 - (Tùy chọn) Tài khoản **Firebase** & Bucket **Backblaze B2** để lưu trữ đám mây.
 

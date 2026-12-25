@@ -16,8 +16,6 @@ from app.core.config import (
     MAX_APPEND_BYTES,
     MAX_APPEND_CHAPTERS,
     MAX_TTS_TEXT_CHARS,
-    MAX_DOWNLOAD_CHAPTERS,
-    MAX_DOWNLOAD_SENTENCES,
     MAX_WS_WORKERS,
     MAX_WS_QUEUE,
     MAX_WS_PER_USER,
@@ -73,8 +71,6 @@ from app.services.book_service import (
     migrate_legacy_book_to_segments,
 )
 from app.services.tts_service import (
-    ChapterDownloadItem,
-    ChapterDownloadRequest,
     _iter_tts_chunks,
 )
 
@@ -87,8 +83,6 @@ __all__ = [
     "MAX_APPEND_BYTES",
     "MAX_APPEND_CHAPTERS",
     "MAX_TTS_TEXT_CHARS",
-    "MAX_DOWNLOAD_CHAPTERS",
-    "MAX_DOWNLOAD_SENTENCES",
     "MAX_WS_WORKERS",
     "MAX_WS_QUEUE",
     "MAX_WS_PER_USER",
@@ -136,8 +130,6 @@ __all__ = [
     "append_prepared_chapters",
     "persist_book_segments",
     "migrate_legacy_book_to_segments",
-    "ChapterDownloadItem",
-    "ChapterDownloadRequest",
     "_iter_tts_chunks",
 ]
 

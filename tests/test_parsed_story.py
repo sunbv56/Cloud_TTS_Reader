@@ -35,13 +35,9 @@ def test_parsed_story_parses_from_storage(monkeypatch):
     client = TestClient(create_app())
     res = client.get("/api/stories/u1/s1/parsed", params={"filename": "parsed-test-book.txt"})
     assert res.status_code == 200
-
-    # Same contract as the upload-based parser it replaces.
-    uploaded = client.post("/api/parse-book",
-                           files={"file": ("parsed-test-book.txt", BOOK.encode("utf-8"), "text/plain")})
-    assert uploaded.status_code == 200
-    assert res.json() == uploaded.json()
-    assert res.json()["chapters"]
+    data = res.json()
+    assert data["title"] == "parsed-test-book"
+    assert data["chapters"] == [{"title": "Chương 1: Mở đầu", "count": 4}]
 
 
 def test_parsed_story_missing_file_is_404(monkeypatch):

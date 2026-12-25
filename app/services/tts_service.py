@@ -1,11 +1,12 @@
 import asyncio
 import io
 import logging
+import os
 import re
 import time
+from contextlib import aclosing
 from contextvars import ContextVar
 from typing import List, AsyncGenerator
-from pydantic import BaseModel
 import edge_tts
 from app.core.config import (
     TTS_CHUNK_TIMEOUT_SECONDS,
@@ -16,6 +17,7 @@ from app.core.config import (
     EDGE_TTS_FIRST_PIECE_CHARS,
     GTTS_FALLBACK,
 )
+from app.services.audio_cache import ChunkCache
 from app.services.bambu_provider import (
     is_bambu_voice,
     synthesize_bambu_chunks,
@@ -30,22 +32,23 @@ EDGE_TTS_MAX_CONNECTIONS = 4  # bounds connection/RAM spikes on the 256MB VM
 EDGE_ROUTE_BLOCK_SECONDS = 300  # how long a route answering 403 is skipped
 EDGE_TTS_BITRATE = 48_000  # edge_tts output: audio-24khz-48kbitrate-mono-mp3
 
-
-class ChapterDownloadItem(BaseModel):
-    chapterIndex: int
-    title: str
-    sentences: List[str]
+EDGE_CACHE_DIR = os.getenv("EDGE_CACHE_DIR", "").strip()
+EDGE_CACHE_MAX_BYTES = int(os.getenv("EDGE_CACHE_MAX_BYTES", str(1024 * 1024 * 1024)))
+EDGE_CACHE_FORMAT = 1
 
 
-class ChapterDownloadRequest(BaseModel):
-    bookTitle: str
-    chapters: List[ChapterDownloadItem]
-    voice: str = "vi-VN-HoaiMyNeural"
-    rate: str = "+0%"
-    pitch: str = "+0Hz"
-    volume: str = "+0%"
-    useProxy: bool | None = None
-    gttsFallback: bool | None = None
+def _open_edge_cache(cache_dir: str, max_bytes: int) -> ChunkCache | None:
+    if not cache_dir:
+        return None
+    # Older edge-tts ends a cut-off stream like a finished one, so truncated
+    # audio would be cached for good.
+    if not hasattr(edge_tts.exceptions, "IncompleteAudio"):
+        logger.warning("[TTS] EDGE_CACHE_DIR ignored: this edge-tts cannot detect truncated audio")
+        return None
+    return ChunkCache(cache_dir, max_bytes)
+
+
+_edge_cache = _open_edge_cache(EDGE_CACHE_DIR, EDGE_CACHE_MAX_BYTES)
 
 
 # Per-request reader toggles; None means "use the server default". Tasks
@@ -308,12 +311,40 @@ def _audio_ticks(byte_count: int) -> int:
     return byte_count * 8 * 10_000_000 // EDGE_TTS_BITRATE
 
 
+def _is_complete(chunks: List[dict]) -> bool:
+    audio_bytes = sum(len(c["data"]) for c in chunks if c["type"] == "audio")
+    offsets = [c["offset"] for c in chunks if c["type"] == "WordBoundary"]
+    return bool(offsets) and max(offsets) < _audio_ticks(audio_bytes)
+
+
+def _piece_stream(text, voice, rate, pitch, volume) -> AsyncGenerator[dict, None]:
+    if _edge_cache is None:
+        return _synthesize_piece(text, voice, rate, pitch, volume)
+    return _cached_piece(_edge_cache, text, voice, rate, pitch, volume)
+
+
+async def _cached_piece(cache, text, voice, rate, pitch, volume) -> AsyncGenerator[dict, None]:
+    key = (EDGE_CACHE_FORMAT, voice, rate, pitch, volume, text)
+    cached = await asyncio.to_thread(cache.load, key)
+    if cached is not None:
+        for chunk in cached:
+            yield chunk
+        return
+    chunks: List[dict] = []
+    async with aclosing(_synthesize_piece(text, voice, rate, pitch, volume)) as stream:
+        async for chunk in stream:
+            chunks.append(chunk)
+            yield chunk
+    if not any(c.get("engine") == "gtts" for c in chunks) and _is_complete(chunks):
+        cache.store_later(key, chunks)
+
+
 async def _collect_piece(text, voice, rate, pitch, volume) -> List[dict]:
     """One failed piece would fail the whole paragraph, so give each piece a
     few extra rounds; a burst of Edge "No audio" answers usually passes."""
     for round_no in range(EDGE_TTS_PIECE_ROUNDS):
         try:
-            return [chunk async for chunk in _synthesize_piece(text, voice, rate, pitch, volume)]
+            return [chunk async for chunk in _piece_stream(text, voice, rate, pitch, volume)]
         except Exception:
             if round_no == EDGE_TTS_PIECE_ROUNDS - 1:
                 raise
@@ -357,7 +388,7 @@ async def synthesize_chunks(
             yield chunk
         return
     if len(split_for_tts(text)) == 1:
-        async for chunk in _synthesize_piece(text.strip(), voice, rate, pitch, volume):
+        async for chunk in _piece_stream(text.strip(), voice, rate, pitch, volume):
             yield chunk
         return
     offset = 0

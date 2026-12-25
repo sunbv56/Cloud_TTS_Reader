@@ -11,6 +11,9 @@ import { openLayer, closeLayer } from "./js/modules/layer-history.js";
 let app, auth, db;
 let accountSessions = null;
 let accountMenu = null;
+let bookSearch = null;
+let bookSearchLoad = null;
+let bookSearchCheck = 0;
 
 // Keep enough compressed audio for background playback without dispatching
 // hundreds of TTS jobs at once. The old 150/500-chunk policy caused large
@@ -55,6 +58,7 @@ let STATE = {
     imageEditTargetId: null,
     currentChapterIndex: 0,
     currentSentenceIndex: 0,
+    searchPeek: null,
     lastSavedChunkIndex: -1,
     strictSyncMode: false, // Automatic sync triggers enabled
     isPlaying: false,
@@ -528,6 +532,7 @@ async function handleAccountSession(session) {
     db = attachFirestore(app);
     STATE.user = session.user;
     accountMenu?.render();
+    void syncBookSearch();
 
     void STATS_MANAGER.load();
     await refreshLibrary();
@@ -541,6 +546,9 @@ async function handleAccountSession(session) {
  * drop per-user caches so nothing is written to or shown for the next account.
  */
 async function leaveAccount({ save }) {
+    bookSearchCheck++;
+    bookSearch?.setAvailable(false);
+    bookSearch?.reset();
     // Cancel book loads, uploads and downloads that belong to this account
     // before anything else, so none of them can finish under the next one.
     STATE.loadController?.abort();
@@ -938,6 +946,78 @@ startFirebase();
 // --- Utility Functions ---
 let discoveryPlayerWasMinimized = false;
 let discoveryPlayerHasDock = false;
+
+// Content search exists only on servers that announce it; its code loads only there.
+async function syncBookSearch() {
+    const check = ++bookSearchCheck;
+    let available = false;
+    if (STATE.user && navigator.onLine) {
+        try {
+            const response = await fetchWithTimeout('/api/features', { cache: 'no-store' }, { timeoutMs: 8_000, retries: 0 });
+            available = response.ok && (await response.json())?.contentSearch === true;
+            if (available && !bookSearch) {
+                bookSearchLoad ||= import('./js/modules/book-search.js').then(({ createBookSearch }) => createBookSearch({
+                    tr,
+                    authFetch,
+                    userId: () => STATE.user?.uid || null,
+                    openBook: () => (STATE.currentBook ? { id: STATE.currentBookId, title: STATE.currentBook.title } : null),
+                    library: () => discoveryLibrary.map(({ id, title }) => ({ id, title })),
+                    openResult: openSearchResult
+                }));
+                bookSearch = await bookSearchLoad;
+            }
+        } catch (err) {
+            available = false;
+            bookSearchLoad = null;
+            console.debug('[Search] Content search unavailable:', err?.message);
+        }
+    }
+    if (check === bookSearchCheck) bookSearch?.setAvailable(available);
+}
+window.addEventListener('online', () => { void syncBookSearch(); });
+window.addEventListener('offline', () => { void syncBookSearch(); });
+
+// Opens a search hit. Playback only continues if something was already playing.
+async function openSearchResult({ bookId, chapterIndex, sentenceIndex }) {
+    const wasPlaying = !audio.paused || STATE.playLoading === true;
+    if (bookId !== STATE.currentBookId || !STATE.currentBook) {
+        const entry = findLibraryEntry(bookId);
+        if (!entry) return false;
+        if (!(await loadBookFromStorage(bookId, entry.data, { autoPlay: false })) || STATE.currentBookId !== bookId) return true;
+    } else {
+        toggleSidebar(false);
+        toggleDiscoveryMode(false, { restoreFocus: false });
+    }
+    if (chapterIndex >= STATE.currentBook.chapters.length) return false;
+
+    const loadGeneration = STATE.loadGeneration;
+    if (!wasPlaying) {
+        const from = progressCursor();
+        await resetAudioEngine();
+        if (loadGeneration !== STATE.loadGeneration) return true;
+        STATE.searchPeek = { bookId, chapterIndex, sentenceIndex, from };
+    }
+    const switched = await switchChapter(chapterIndex, sentenceIndex, false);
+    if (loadGeneration !== STATE.loadGeneration) return true;
+    if (!switched) {
+        if (STATE.searchPeek) STATE.searchPeek.sentenceIndex = STATE.currentSentenceIndex;
+        return false;
+    }
+
+    // The chapter may have been edited since the server indexed it.
+    const last = Math.max(0, STATE.currentBook.chapters[chapterIndex].sentences.length - 1);
+    if (sentenceIndex > last) {
+        STATE.currentSentenceIndex = last;
+        if (STATE.searchPeek) STATE.searchPeek.sentenceIndex = last;
+        updateUI();
+    }
+    revealCurrentSentence();
+    if (wasPlaying) {
+        const switchSeq = STATE.chapterSwitchSeq;
+        void playFromSentence(STATE.currentSentenceIndex, loadGeneration, () => switchSeq !== STATE.chapterSwitchSeq);
+    }
+    return true;
+}
 
 function toggleDiscoveryMode(isActive, options = {}) {
     const discoveryMode = document.getElementById('discovery-mode');
@@ -2783,7 +2863,9 @@ function safeViewTransition(callback) {
     if (document.startViewTransition && !STATE.isLiteMode && !tocSheetOpen && document.visibilityState !== 'hidden') {
         // Callers await the DOM update (e.g. to scroll to the saved sentence); the
         // ViewTransition object itself is not awaitable.
-        return document.startViewTransition(callback).updateCallbackDone.catch(err => console.debug('[ViewTransition] Update failed:', err?.message));
+        const transition = document.startViewTransition(callback);
+        transition.ready.catch(() => {});
+        return transition.updateCallbackDone.catch(err => console.debug('[ViewTransition] Update failed:', err?.message));
     } else {
         return callback();
     }
@@ -4831,6 +4913,19 @@ function retryPendingProgressSaveNow() {
     void enqueueProgressSnapshot(pending.snapshot, pending.version, pending.attempt);
 }
 
+// While a search hit is only being looked at, saves keep the place reading left off.
+function progressCursor() {
+    const here = getGlobalIndex(STATE.currentChapterIndex, STATE.currentSentenceIndex);
+    const peek = STATE.searchPeek;
+    if (!peek) return here;
+    if (peek.bookId === STATE.currentBookId && (STATE.isSwitchingChapter
+        || (peek.chapterIndex === STATE.currentChapterIndex && peek.sentenceIndex === STATE.currentSentenceIndex))) {
+        return peek.from;
+    }
+    STATE.searchPeek = null;
+    return here;
+}
+
 async function saveProgress(force = false) {
     if (!STATE.user || !STATE.currentBookId) return false;
 
@@ -4838,7 +4933,7 @@ async function saveProgress(force = false) {
     // previous implementation read STATE again after awaiting Firestore,
     // which allowed a stale load/playback operation to write the new book's
     // position.
-    const currentGlobalIndex = getGlobalIndex(STATE.currentChapterIndex, STATE.currentSentenceIndex);
+    const currentGlobalIndex = progressCursor();
     const isFirstSave = STATE.lastSavedChunkIndex === -1;
     if (!force && !isFirstSave && Math.abs(currentGlobalIndex - STATE.lastSavedChunkIndex) < 10) {
         console.log(`Skipping Firestore sync (Batching): Current ${currentGlobalIndex}, Last Saved ${STATE.lastSavedChunkIndex}`);
@@ -5462,6 +5557,15 @@ document.getElementById('save-image-crop-btn')?.addEventListener('click', async 
     }
 });
 
+// One id per prepared append: a retry of the same chapters reuses it, so the server can tell it from a new append.
+function mergeAppendId(session, chapters) {
+    const signature = JSON.stringify(chapters);
+    if (session.appendKey?.signature !== signature) {
+        session.appendKey = { id: `m${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`, signature };
+    }
+    return session.appendKey.id;
+}
+
 async function confirmMergeChapters() {
     if (!mergeSession || !STATE.user) return;
     saveMergeDraft();
@@ -5471,6 +5575,7 @@ async function confirmMergeChapters() {
         return;
     }
     const { bookId, filename } = mergeSession;
+    const appendId = mergeAppendId(mergeSession, chapters);
     const returnTarget = modalReturnFocus.get('merge-chapters-modal');
     const button = document.getElementById('confirm-merge-btn');
     setButtonLoading(button, true, tr('merging', 'Đang nối chương...'));
@@ -5490,7 +5595,8 @@ async function confirmMergeChapters() {
                 bookId: bookId,
                 filename: filename,
                 chapters: chapters,
-                background: true
+                background: true,
+                appendId
             })
         });
         let data = await response.json().catch(() => ({}));
@@ -5507,6 +5613,7 @@ async function confirmMergeChapters() {
         }
 
         STATE.libraryTocCache.delete(bookId);
+        bookSearch?.invalidate();
         closeMergeModal();
 
         updateLoadingProgress(55, null, tr('merge-syncing-meta', 'Đang đồng bộ mục lục & tiến độ...'), tr('upload-init', 'Khởi tạo'));
@@ -5570,7 +5677,7 @@ document.getElementById('close-merge-modal')?.addEventListener('click', closeMer
 document.getElementById('cancel-merge-btn')?.addEventListener('click', closeMergeModal);
 document.getElementById('confirm-merge-btn')?.addEventListener('click', confirmMergeChapters);
 
-async function loadBookFromStorage(bookId, bookData) {
+async function loadBookFromStorage(bookId, bookData, { autoPlay = true } = {}) {
     STATE.loadController?.abort();
     const loadController = new AbortController();
     STATE.loadController = loadController;
@@ -5616,7 +5723,7 @@ async function loadBookFromStorage(bookId, bookData) {
 
         if (hasUsableSegmentedMetadata) {
             // Segmented Load Flow
-            const loaded = await loadBook(bookInfo, bookId, bookInfo.filename, bookData);
+            const loaded = await loadBook(bookInfo, bookId, bookInfo.filename, bookData, { autoPlay });
             if (!loaded) return;
         } else {
             // A story document is authoritative for the object key. Progress
@@ -5632,7 +5739,7 @@ async function loadBookFromStorage(bookId, bookData) {
                 objectKey: `users/${STATE.user.uid}/files/${filename}`
             });
             // The server parses the stored file itself; downloading it here only
-            // to upload it back to /api/parse-book cost seconds on every open.
+            // only to upload it back for parsing cost seconds on every open.
             const parseRes = await authFetch(`/api/stories/${encodeURIComponent(STATE.user.uid)}/${encodeURIComponent(bookId)}/parsed?filename=${encodeURIComponent(filename)}`, {
                 signal: loadController.signal,
                 timeoutMs: 60_000
@@ -5644,7 +5751,7 @@ async function loadBookFromStorage(bookId, bookData) {
             if (!isCurrentSelection()) return;
             markLoad('legacy_parse');
 
-            const loaded = await loadBook(data, bookId, filename, bookData);
+            const loaded = await loadBook(data, bookId, filename, bookData, { autoPlay });
             if (!loaded) return;
             // Legacy books use the bounded disk-backed chapter cache. Do not
             // start a RAM-heavy full-book migration while the reader is active;
@@ -5677,6 +5784,7 @@ async function loadBookFromStorage(bookId, bookData) {
                 }
             }).catch(err => console.debug('[Segmentation] Migration deferred:', err.message));
         }
+        return true;
     } catch (err) {
         if (err?.name === 'AbortError' || loadController.signal.aborted) return;
         console.error("Load from Storage Error:", err);
@@ -6058,8 +6166,9 @@ function endReaderOpening({ failed = false } = {}) {
     textContainer.replaceChildren(error);
 }
 
-async function loadBook(bookData, bookId, filename, fallbackProgress = null) {
+async function loadBook(bookData, bookId, filename, fallbackProgress = null, { autoPlay = true } = {}) {
     const loadGeneration = ++STATE.loadGeneration;
+    STATE.searchPeek = null;
     // 0. Robust Engine Reset
     await resetAudioEngine();
     if (loadGeneration !== STATE.loadGeneration) return false;
@@ -6223,7 +6332,7 @@ async function loadBook(bookData, bookId, filename, fallbackProgress = null) {
     // Progress persistence is not part of first paint. A slow Firestore write
     // must not keep the reader in its loading state.
     void saveProgress(true).catch(err => console.debug('[Progress] Deferred save skipped:', err.message));
-    void playFromSentence(STATE.currentSentenceIndex, loadGeneration);
+    if (autoPlay) void playFromSentence(STATE.currentSentenceIndex, loadGeneration);
     updateLibraryHighlight();
     void imageManifestPromise.catch(err => console.debug('[Images] Deferred manifest skipped:', err.message));
     if (STATE.isSegmented) void fetchBookTOC(STATE.currentBookId, loadGeneration);
@@ -6529,6 +6638,7 @@ textContainer.addEventListener('click', event => {
     const index = Number(chunk.id.slice('sentence-'.length));
     if (!Number.isInteger(index)) return;
     if (STATE.settings.readOnlyMode) {
+        STATE.searchPeek = null;
         STATE.currentSentenceIndex = index;
         highlightSentence(index);
         saveProgress();
@@ -7139,6 +7249,7 @@ async function deleteSelectedChapters() {
         filename: STATE.currentFilename,
         title: STATE.currentBook?.title || '',
         indices: new Set(),
+        total: STATE.currentBook?.chapters?.length ?? null,
         timer: null,
         toast: null
     };
@@ -7182,11 +7293,19 @@ async function flushChapterDelete() {
         formData.append('bookId', batch.bookId);
         formData.append('filename', batch.filename);
         formData.append('indices', JSON.stringify(indices));
+        if (batch.total != null) formData.append('expectedTotal', String(batch.total));
 
         const response = await authFetch('/api/delete-chapters', {
             method: 'POST',
-            body: formData
+            body: formData,
+            timeoutMs: 60_000
         });
+
+        if (response.status === 409) {
+            await reloadBookChapterList(batch);
+            APP_STATUS.toast(tr('chapters-changed-reloaded', 'Mục lục đã thay đổi nên chưa lưu hay xoá gì. Đã tải lại danh sách; hãy kiểm tra và thử lại.'), 'info');
+            return;
+        }
 
         if (!response.ok) {
             const err = await response.json();
@@ -7195,6 +7314,7 @@ async function flushChapterDelete() {
 
         const data = await response.json();
         STATE.libraryTocCache.delete(batch.bookId);
+        bookSearch?.invalidate();
 
         // Calculate total chunks from metadata chapters
         const newTotalChunks = data.chapters.reduce((sum, ch) => sum + (ch.count || 0), 0);
@@ -7232,12 +7352,28 @@ async function flushChapterDelete() {
             STATE.currentChapterIndex = 0;
         }
         await renderChapter(STATE.currentChapterIndex);
+        // The saved position counts sentences from the start of the book, so removed chapters shift it.
+        STATE.searchPeek = null;
+        void saveProgress(true).catch(err => console.debug('[Progress] Save after delete skipped:', err.message));
 
     } catch (err) {
         console.error('Delete Error:', err);
         APP_STATUS.error(err, tr('delete-chapters-failed', 'Không thể xoá chương.'));
         if (isCurrent()) renderTOC();
     }
+}
+
+async function reloadBookChapterList(batch) {
+    STATE.libraryTocCache.delete(batch.bookId);
+    bookSearch?.invalidate();
+    if (STATE.currentBookId !== batch.bookId) return;
+    const response = await authFetch(`/api/stories/${encodeURIComponent(batch.uid)}/${encodeURIComponent(batch.bookId)}/toc`, { timeoutMs: 15_000 });
+    if (!response.ok) return;
+    const toc = await response.json();
+    STATE.currentBook.chapters = toc.titles.map((title, i) => ({ title, count: toc.counts[i], sentences: null }));
+    STATE.loadedSegments.clear();
+    if (STATE.currentChapterIndex >= toc.titles.length) STATE.currentChapterIndex = 0;
+    renderTOC();
 }
 
 // --- Audio Logic ---
@@ -7478,6 +7614,7 @@ async function playFromSentence(...args) {
 
 async function startPlaybackFrom(index, expectedLoadGeneration = STATE.loadGeneration, isSuperseded = null) {
     if (!STATE.currentBook) return;
+    STATE.searchPeek = null;
     STATE.playIntentAt = Date.now();
     const loadToken = {};
     STATE.playLoadToken = loadToken;
@@ -9217,6 +9354,7 @@ async function triggerManualSave() {
     const expectedChunk = expectedBookId ? getGlobalIndex(STATE.currentChapterIndex, STATE.currentSentenceIndex) : null;
 
     if (!btn || btn.dataset.state) return;
+    STATE.searchPeek = null;
     const setSaveState = (state, iconId) => {
         if (state) btn.dataset.state = state;
         else delete btn.dataset.state;
@@ -9775,15 +9913,23 @@ async function saveChapterEdit() {
         formData.append('filename', STATE.currentFilename);
         formData.append('chapterIndex', editingChapterIndex);
         formData.append('newContent', newContent);
+        formData.append('expectedTotal', String(STATE.currentBook.chapters.length));
 
         const response = await authFetch('/api/update-chapter', {
             method: 'POST',
-            body: formData
+            body: formData,
+            timeoutMs: 60_000
         });
 
         const data = await response.json();
+        if (response.status === 409) {
+            await reloadBookChapterList({ uid: STATE.user.uid, bookId: STATE.currentBookId });
+            APP_STATUS.toast(tr('chapters-changed-reloaded', 'Mục lục đã thay đổi nên chưa lưu gì. Đã tải lại danh sách; hãy thử lại.'), 'info');
+            return;
+        }
         if (response.ok) {
             STATE.libraryTocCache.delete(STATE.currentBookId);
+            bookSearch?.invalidate();
             // Update local state
             const chapter = STATE.currentBook.chapters[editingChapterIndex];
             if (chapter) {

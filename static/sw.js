@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v35-bt-keepalive-sine';
+const CACHE_NAME = 'cloud-tts-v41-delete-progress';
 const ASSETS = [
     '/',
     '/static/index.html',

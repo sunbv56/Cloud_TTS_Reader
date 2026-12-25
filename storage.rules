@@ -1,0 +1,52 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Helper function to check if the user is authenticated
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Helper function to check if the user is the owner of the folder
+    function isUser(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Default: Deny all read/write unless specifically allowed
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    // User files (text books, exported audio, etc.)
+    // Matches nested paths like users/ID/files/book1/chapter1.txt
+    match /users/{userId}/files/{allPaths=**} {
+      allow read: if isUser(userId);
+      allow write: if isUser(userId)
+        && (request.resource == null
+            || request.resource.size <= 50 * 1024 * 1024);
+    }
+
+    // Normalised user illustrations. Client code converts accepted source
+    // formats to WebP before upload; rules enforce the same safety boundary.
+    match /users/{userId}/images/{bookId}/{allPaths=**} {
+      // Allows listing a book's image folder for legacy-cover migration.
+      // Writes remain restricted by the more specific asset/manifest matches.
+      allow read: if isUser(userId);
+    }
+
+    match /users/{userId}/images/{bookId}/assets/{imagePath=**} {
+      allow read: if isUser(userId);
+      allow write: if isUser(userId)
+        && (request.resource == null
+            || (request.resource.contentType == 'image/webp'
+                && request.resource.size <= 150 * 1024));
+    }
+
+    match /users/{userId}/images/{bookId}/manifest.json {
+      allow read: if isUser(userId);
+      allow write: if isUser(userId)
+        && (request.resource == null
+            || (request.resource.contentType == 'application/json'
+                && request.resource.size <= 100 * 1024));
+    }
+  }
+}

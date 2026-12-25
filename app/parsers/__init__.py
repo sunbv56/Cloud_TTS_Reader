@@ -1,7 +1,12 @@
 import os
 from typing import List
 from app.core.memory import _reclaim_memory
-from app.parsers.txt_parser import parse_chapters_from_file, parse_chapter_at_index
+from app.parsers.txt_parser import (
+    iter_chapters_from_file,
+    parse_chapters_from_file,
+    parse_chapters_from_text,
+    parse_chapter_at_index,
+)
 from app.parsers.epub_parser import parse_epub_chapters
 from app.parsers.pdf_parser import parse_pdf_chapters
 from app.parsers.base import (
@@ -18,6 +23,9 @@ from app.parsers.base import (
     _should_segment_book,
     _build_segment_data,
     reconstruct_text_from_segments,
+    segment_chapter_text,
+    MissingSegmentError,
+    UNTITLED_CHAPTER,
 )
 
 
@@ -40,7 +48,9 @@ _detect_text_encoding = detect_text_encoding
 
 __all__ = [
     "parse_book_file",
+    "UNTITLED_CHAPTER",
     "parse_chapters_from_file",
+    "parse_chapters_from_text",
     "parse_chapter_at_index",
     "parse_epub_chapters",
     "parse_pdf_chapters",
@@ -58,4 +68,6 @@ __all__ = [
     "_should_segment_book",
     "_build_segment_data",
     "reconstruct_text_from_segments",
+    "segment_chapter_text",
+    "MissingSegmentError",
 ]

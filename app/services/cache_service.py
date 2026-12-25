@@ -1,12 +1,14 @@
 import os
 import json
 import time
+import functools
 import uuid
 import hashlib
 import asyncio
 import logging
 import tempfile
 import threading
+import weakref
 from collections import OrderedDict
 from fastapi import UploadFile
 
@@ -28,17 +30,42 @@ set_import_semaphore(_import_semaphore)
 _storage_io_semaphore = asyncio.Semaphore(STORAGE_IO_CONCURRENCY)
 _firestore_io_semaphore = asyncio.Semaphore(FIRESTORE_IO_CONCURRENCY)
 
+# Lock order: import semaphore -> book lock -> rewrite semaphore.
+# Whole-book rewrites hold every chapter in RAM, so only one may run at a time.
+_book_rewrite_semaphore = asyncio.Semaphore(1)
+_book_locks = weakref.WeakValueDictionary()
+
+
+def book_lock(*key: str) -> asyncio.Lock:
+    """Return the lock for a (userId, bookId) key; it is dropped once nobody holds or awaits it."""
+    return _book_locks.setdefault(key, asyncio.Lock())
+
 # Legacy source disk cache
 _legacy_source_cache = OrderedDict()
-_legacy_source_cache_locks = {}
+_legacy_source_cache_locks = weakref.WeakValueDictionary()
 _legacy_source_cache_guard = threading.RLock()
+
+
+async def _finish_in_thread(operation, *args, **kwargs):
+    """Like asyncio.to_thread, but a cancelled caller waits, so its locks outlive the running call."""
+    future = asyncio.get_running_loop().run_in_executor(None, functools.partial(operation, *args, **kwargs))
+    cancelled = False
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        future.exception()
+        raise asyncio.CancelledError()
+    return future.result()
 
 
 async def _run_blocking(label: str, operation, *args, request_id: str = "", **kwargs):
     """Run SDK calls outside the event loop and emit bounded timing telemetry."""
     started = time.perf_counter()
     try:
-        return await asyncio.to_thread(operation, *args, **kwargs)
+        return await _finish_in_thread(operation, *args, **kwargs)
     except Exception as exc:
         from app.core.database import is_storage_not_found
         if is_storage_not_found(exc) or isinstance(exc, FileNotFoundError):
@@ -126,7 +153,8 @@ def _get_or_download_legacy_source(download, user_id: str, filename: str):
 
 def _invalidate_legacy_source_cache(user_id: str, filename: str):
     key = _legacy_source_cache_key(user_id, filename)
-    with _legacy_source_cache_guard:
+    # Wait for an in-flight download, or it would cache the superseded file afterwards.
+    with _legacy_source_cache_lock(key), _legacy_source_cache_guard:
         entry = _legacy_source_cache.pop(key, None)
     if entry and os.path.exists(entry[0]):
         try:
