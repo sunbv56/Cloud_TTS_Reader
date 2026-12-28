@@ -123,6 +123,7 @@ BAMBU_VOICES: list[dict[str, str]] = [
 ]
 
 _VOICE_BY_ID: dict[str, dict[str, str]] = {v["id"]: v for v in BAMBU_VOICES}
+_HAS_LETTER_RE = re.compile(r"[^\W_]")
 _RATE_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*%?\s*$")
 
 _init_lock = threading.Lock()
@@ -468,14 +469,21 @@ def _split_piece_in_half(piece: str) -> tuple[str, str] | None:
     return left, right
 
 
-def _encode_piece_chunks(piece: str, encode_ids) -> list[list[int]]:
+def _encode_or_none(piece: str, encode_ids) -> list[int] | None:
     try:
-        ids = encode_ids(piece, "vi")
+        return encode_ids(piece, "vi")
     except ValueError as exc:
         if "too_few_phones" in str(exc):
-            logger.debug("[Bambu] Skipping too_few_phones piece: %r", piece)
-            return []
+            return None
         raise
+
+
+def _encode_piece_chunks(piece: str, encode_ids) -> list[list[int]]:
+    ids = _encode_or_none(piece, encode_ids)
+    if ids is None and _HAS_LETTER_RE.search(piece):
+        # The encoder rejects under 3 symbols ("Ông ——", "A!") although the model
+        # reads them fine; pauses around the word count as symbols.
+        ids = _encode_or_none(f"… {piece} …", encode_ids)
     if not ids:
         return []
     if len(ids) <= BAMBU_PLBERT_TOKEN_LIMIT:
@@ -628,15 +636,3 @@ async def synthesize_bambu_pieces(
         )
         if mp3_bytes:
             yield [{"type": "audio", "data": mp3_bytes, "engine": "bambu"}]
-
-
-async def synthesize_bambu_chunks(
-    text: str,
-    voice: str,
-    rate: str = "+0%",
-    pitch: str = "+0Hz",
-    volume: str = "+0%",
-) -> AsyncGenerator[dict, None]:
-    async for piece_chunks in synthesize_bambu_pieces(text, voice, rate, pitch, volume):
-        for chunk in piece_chunks:
-            yield chunk
