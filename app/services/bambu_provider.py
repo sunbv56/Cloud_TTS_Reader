@@ -124,6 +124,9 @@ BAMBU_VOICES: list[dict[str, str]] = [
 
 _VOICE_BY_ID: dict[str, dict[str, str]] = {v["id"]: v for v in BAMBU_VOICES}
 _HAS_LETTER_RE = re.compile(r"[^\W_]")
+_WIDE_TILDE_RE = re.compile(r"[～〜∼]")
+# A drawn-out "~~", not the "~" of "~5 km" or "5 ~ 10".
+_DECORATIVE_TILDE_RE = re.compile(r"\s*(?:~{2,}|~(?!\s*\d)|(?<=[^\W\d_])~(?=\s+\d))")
 _RATE_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*%?\s*$")
 
 _init_lock = threading.Lock()
@@ -445,6 +448,11 @@ def _get_voice_embedding(model_dir: str, voice_key: str):
         return vec
 
 
+def _soften_tildes(text: str) -> str:
+    """Bambu reads every "~" as "khoảng"; turn decorative ones into a pause."""
+    return _DECORATIVE_TILDE_RE.sub("…", _WIDE_TILDE_RE.sub("~", text))
+
+
 def _split_piece_in_half(piece: str) -> tuple[str, str] | None:
     piece = piece.strip()
     if len(piece) < 2:
@@ -629,7 +637,7 @@ async def synthesize_bambu_pieces(
 
     tts, split_sentences, encode_ids = await asyncio.to_thread(_ensure_bambu_loaded)
     voice_tts = await asyncio.to_thread(_get_tts_for_voice, tts, model_dir, voice_entry)
-    pieces = split_sentences(text, lang="vi", max_tokens=400)
+    pieces = split_sentences(_soften_tildes(text), lang="vi", max_tokens=400)
     for piece_text in pieces:
         mp3_bytes = await _synthesize_piece_bytes(
             voice_tts, encode_ids, model_dir, voice_entry, piece_text, speed
