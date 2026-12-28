@@ -22,6 +22,7 @@ from app.services.bambu_provider import (
     is_bambu_voice,
     synthesize_bambu_pieces,
 )
+from app.services.speech_text import soften_decorations
 
 logger = logging.getLogger("cloud_tts_reader")
 
@@ -363,6 +364,7 @@ async def synthesize_pieces(
     """Yield each piece's chunks in reading order as soon as that piece (and
     all before it) is ready, while later pieces keep synthesizing in parallel.
     Word-boundary offsets stay relative to the piece's own audio."""
+    text = soften_decorations(text)
     # A sentence must always produce audio: the reader plays strictly in order
     # and waits for (or keeps retrying) one that never arrives.
     if not _HAS_SPEECH.search(text):
@@ -399,6 +401,7 @@ async def synthesize_chunks(
 ) -> AsyncGenerator[dict, None]:
     """Yield Edge TTS chunks for text on one continuous timeline, re-basing
     each piece's word-boundary offsets by the audio that precedes it."""
+    text = soften_decorations(text)
     if is_bambu_voice(voice) or not _HAS_SPEECH.search(text):
         async for piece_chunks in synthesize_pieces(text, voice, rate, pitch, volume):
             for chunk in piece_chunks:
