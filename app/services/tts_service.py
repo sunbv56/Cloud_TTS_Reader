@@ -20,9 +20,9 @@ from app.core.config import (
 from app.services.audio_cache import ChunkCache
 from app.services.bambu_provider import (
     is_bambu_voice,
-    synthesize_bambu_chunks,
     synthesize_bambu_pieces,
 )
+from app.services.speech_text import soften_decorations
 
 logger = logging.getLogger("cloud_tts_reader")
 
@@ -261,7 +261,14 @@ async def _race_first_audio(text, voice, rate, pitch, volume):
 
 _SENTENCE_END = re.compile(r"(?<=[.!?…;:])\s+")
 _CLAUSE_END = re.compile(r"(?<=[,，])\s+")
-_HAS_SPEECH = re.compile(r"\w")
+_HAS_SPEECH = re.compile(r"[^\W_]")
+
+# ~0.4s of silence as 24kHz mono 48kbit/s MP3 frames, the format Edge returns.
+_SILENT_MP3 = (b"\xff\xf3\x64\xc4" + bytes(140)) * 17
+
+
+def _silent_piece() -> List[dict]:
+    return [{"type": "audio", "data": _SILENT_MP3}]
 
 
 def _pack(parts: List[str], limit: int, first_limit: int) -> List[str]:
@@ -357,9 +364,20 @@ async def synthesize_pieces(
     """Yield each piece's chunks in reading order as soon as that piece (and
     all before it) is ready, while later pieces keep synthesizing in parallel.
     Word-boundary offsets stay relative to the piece's own audio."""
+    text = soften_decorations(text)
+    # A sentence must always produce audio: the reader plays strictly in order
+    # and waits for (or keeps retrying) one that never arrives.
+    if not _HAS_SPEECH.search(text):
+        yield _silent_piece()
+        return
     if is_bambu_voice(voice):
+        spoken = False
         async for piece_chunks in synthesize_bambu_pieces(text, voice, rate, pitch, volume):
+            spoken = True
             yield piece_chunks
+        if not spoken:
+            logger.warning("[TTS] Bambu produced no audio for %r, sending silence", text[:80])
+            yield _silent_piece()
         return
     pieces = split_for_tts(text)
     limiter = asyncio.Semaphore(EDGE_TTS_PIECE_CONCURRENCY)
@@ -383,9 +401,11 @@ async def synthesize_chunks(
 ) -> AsyncGenerator[dict, None]:
     """Yield Edge TTS chunks for text on one continuous timeline, re-basing
     each piece's word-boundary offsets by the audio that precedes it."""
-    if is_bambu_voice(voice):
-        async for chunk in synthesize_bambu_chunks(text, voice, rate, pitch, volume):
-            yield chunk
+    text = soften_decorations(text)
+    if is_bambu_voice(voice) or not _HAS_SPEECH.search(text):
+        async for piece_chunks in synthesize_pieces(text, voice, rate, pitch, volume):
+            for chunk in piece_chunks:
+                yield chunk
         return
     if len(split_for_tts(text)) == 1:
         async for chunk in _piece_stream(text.strip(), voice, rate, pitch, volume):

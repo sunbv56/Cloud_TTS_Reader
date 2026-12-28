@@ -3534,7 +3534,19 @@ async function initWebSocket() {
                     STATE.streamingRetryCount.delete(failKey);
                 }
                 if (data.type === "PREFETCH_DONE" && data.parts !== undefined) {
-                    STATE.completedParts.set(failKey, data.parts);
+                    // A sentence without audio would block every later one: play a short silence instead.
+                    if (data.parts === 0) {
+                        STATE.appendQueue.push({
+                            index: data.index,
+                            chapterIndex: data.chapterIndex,
+                            sessionId: data.sessionId,
+                            part: 0,
+                            data: SILENT_MP3.slice().buffer,
+                            ttsSpeed: ttsSpeed(),
+                            metadata: []
+                        });
+                    }
+                    STATE.completedParts.set(failKey, data.parts || 1);
                     const parts = STATE.partialAudio.get(failKey);
                     STATE.partialAudio.delete(failKey);
                     if (parts && parts.filter(Boolean).length === data.parts) {
@@ -3971,6 +3983,10 @@ function scheduleAppendRetry(delay = 500) {
         processAppendQueue();
     }, delay);
 }
+
+// ~0.4s of silence: 17 empty 24kHz mono 48kbit/s MP3 frames of 144 bytes.
+const SILENT_MP3 = new Uint8Array(144 * 17);
+for (let i = 0; i < SILENT_MP3.length; i += 144) SILENT_MP3.set([0xff, 0xf3, 0x64, 0xc4], i);
 
 function chunkGapSeconds() {
     const gap = Number(STATE.settings.chunkGap);

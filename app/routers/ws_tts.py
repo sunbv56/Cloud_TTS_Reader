@@ -89,7 +89,10 @@ async def websocket_endpoint(websocket: WebSocket):
                     continue
 
                 if msg["type"] == "PREFETCH":
-                    text_error = _validate_text_size(msg.get("text", ""))
+                    text = msg.get("text", "")
+                    # The skip dictionary can blank a whole sentence; it is read as silence.
+                    blank = isinstance(text, str) and not text.strip()
+                    text_error = None if blank else _validate_text_size(text)
                     if text_error:
                         async with ws_lock:
                             await websocket.send_json({
