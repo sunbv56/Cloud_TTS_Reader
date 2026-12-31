@@ -2076,6 +2076,11 @@ function handleContinueListening(event) {
             toggleDiscoveryMode(false);
             return;
         }
+        if (isVietTinyVoice()) {
+            toggleDiscoveryMode(false);
+            void togglePlayback();
+            return;
+        }
         // Stay on Home when another tab or device holds playback; the strip above the console offers "Nghe ở đây".
         STATE.playIntentAt = Date.now();
         void waitForWebSocket().then(connected => {
@@ -2892,8 +2897,11 @@ async function resetAudioEngine() {
     STATE.isPlaying = false;
     STATE.isStalled = false;
 
-    // 2. Increment Session ID to invalidate all pending WebSocket messages
+    // 2. Increment Session ID to invalidate all pending WebSocket/VietTiny work
+    const prevSessionId = STATE.sessionId;
     STATE.sessionId++;
+    window.VietTinyEngine?.cancelSession?.(prevSessionId);
+    STATE.fetchingSet.clear();
 
     // 3. Clear RAM State (Queues & Metadata)
     STATE.appendQueue = [];
@@ -3462,6 +3470,7 @@ async function stopPlaybackSession() {
 
 // --- Initialization ---
 async function initWebSocket() {
+    if (isVietTinyVoice() && !STATE.wsTakeover) return;
     if (STATE.ws && (STATE.ws.readyState === WebSocket.OPEN || STATE.ws.readyState === WebSocket.CONNECTING)) {
         return; // Don't create multiple connections
     }
@@ -3719,22 +3728,10 @@ async function initWebSocket() {
                 }
 
                 // Update download progress UI
-                const received = STATE.downloadBuffer.size;
-                const total = STATE.downloadExpected;
-                const progress = total > 0 ? Math.round((received / total) * 100) : 0;
-
-                const progressBar = document.getElementById('toc-download-progress-bar');
-                const percentEl = document.getElementById('toc-download-percent');
-                const chapterInfo = document.getElementById('toc-download-chapter-info');
-                const statusEl = document.getElementById('toc-download-status');
-
-                if (progressBar) progressBar.style.width = `${progress}%`;
-                if (percentEl) percentEl.innerText = `${progress}%`;
-                if (chapterInfo) chapterInfo.innerText = tr('dl-parts', '{done}/{total} đoạn', { done: received, total });
-                if (statusEl) statusEl.innerText = tr('dl-processing', 'Đang đọc… ({done}/{total})', { done: received, total });
+                updateDownloadProgressUI();
 
                 // Check if all chunks received
-                if (received >= total && STATE.downloadResolve) {
+                if (STATE.downloadBuffer.size >= STATE.downloadExpected && STATE.downloadResolve) {
                     STATE.downloadResolve();
                     STATE.downloadResolve = null;
                 }
@@ -3790,6 +3787,14 @@ async function initWebSocket() {
         if (STATE.heartbeatInterval) {
             clearInterval(STATE.heartbeatInterval);
             STATE.heartbeatInterval = null;
+        }
+
+        if (isVietTinyVoice()) {
+            if (!socket._intentionalClose) {
+                const current = document.getElementById('status-indicator')?.innerText;
+                if (!statusMatches(current, 'status-loading-meta')) setStatusKeepingStopReason(idleStatus());
+            }
+            return;
         }
 
         // --- CRITICAL FIX FOR 30M DISCONNECT ---
@@ -6972,11 +6977,40 @@ function deselectAllChapters() {
     updateDownloadBar();
 }
 
-function dispatchDownloadQueue() {
-    if (!STATE.isDownloading || !STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) return;
+function isVietTinyVoice(voice = STATE.settings.voice) {
+    if (window.VietTinyEngine?.isVietTinyVoice) {
+        return window.VietTinyEngine.isVietTinyVoice(voice);
+    }
+    return typeof voice === 'string' && voice.startsWith('viettiny:');
+}
 
-    // Fast parallel download pipeline: 50 concurrent in-flight workers for offline download
-    const maxConcurrency = 50;
+function canUseVietTiny() {
+    return Boolean(window.VietTinyEngine?.isSupported?.());
+}
+
+function updateDownloadProgressUI() {
+    const received = STATE.downloadBuffer.size;
+    const total = STATE.downloadExpected;
+    const progress = total > 0 ? Math.round((received / total) * 100) : 0;
+
+    const progressBar = document.getElementById('toc-download-progress-bar');
+    const percentEl = document.getElementById('toc-download-percent');
+    const chapterInfo = document.getElementById('toc-download-chapter-info');
+    const statusEl = document.getElementById('toc-download-status');
+
+    if (progressBar) progressBar.style.width = `${progress}%`;
+    if (percentEl) percentEl.innerText = `${progress}%`;
+    if (chapterInfo) chapterInfo.innerText = tr('dl-parts', '{done}/{total} đoạn', { done: received, total });
+    if (statusEl) statusEl.innerText = tr('dl-processing', 'Đang đọc… ({done}/{total})', { done: received, total });
+}
+
+function dispatchDownloadQueue() {
+    if (!STATE.isDownloading) return;
+    const firstTask = STATE.downloadPendingQueue?.[0];
+    const isVietTiny = isVietTinyVoice(firstTask?.voice || STATE.settings.voice);
+    if (!isVietTiny && (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN)) return;
+
+    const maxConcurrency = isVietTiny ? 2 : 50;
 
     while (
         STATE.downloadInFlight &&
@@ -6993,6 +7027,50 @@ function dispatchDownloadQueue() {
 
         STATE.downloadInFlight.add(key);
         STATE.fetchingSet.add(key);
+
+        if (isVietTinyVoice(task.voice)) {
+            const downloadSessionId = STATE.sessionId;
+            void window.VietTinyEngine.synthesizeMp3(applySkipDictionary(task.text), task.voice, {
+                sessionId: downloadSessionId,
+                onStatus: (status) => {
+                    if (!STATE.isDownloading || STATE.sessionId !== downloadSessionId) return;
+                    if (status?.phase === 'loading-model') {
+                        const statusEl = document.getElementById('toc-download-status');
+                        if (statusEl) statusEl.innerText = status.message || 'Đang tải model VietTiny (~6 MB)…';
+                    }
+                }
+            }).then((result) => {
+                if (!STATE.isDownloading || STATE.sessionId !== downloadSessionId || result?.cancelled) return;
+                const isEmpty = !result || result.empty || !result.mp3;
+                STATE.downloadBuffer.set(key, isEmpty ? SILENT_MP3.slice().buffer : result.mp3);
+                STATE.downloadInFlight?.delete(key);
+                STATE.fetchingSet.delete(key);
+
+                updateDownloadProgressUI();
+
+                if (STATE.downloadBuffer.size >= STATE.downloadExpected && STATE.downloadResolve) {
+                    STATE.downloadResolve();
+                    STATE.downloadResolve = null;
+                    return;
+                }
+                dispatchDownloadQueue();
+            }).catch((err) => {
+                if (!STATE.isDownloading || STATE.sessionId !== downloadSessionId) return;
+                STATE.downloadInFlight?.delete(key);
+                STATE.fetchingSet.delete(key);
+                const retries = (STATE.downloadRetryCount.get(key) || 0) + 1;
+                STATE.downloadRetryCount.set(key, retries);
+                if (retries <= 2) {
+                    STATE.downloadPendingQueue?.push(task);
+                    dispatchDownloadQueue();
+                } else if (STATE.downloadReject) {
+                    STATE.downloadReject(new Error(`Chunk ${key} failed (${err?.message || 'VietTiny Error'}).`));
+                    STATE.downloadReject = null;
+                    STATE.downloadResolve = null;
+                }
+            });
+            continue;
+        }
 
         STATE.ws.send(JSON.stringify({
             type: "PREFETCH",
@@ -7098,7 +7176,9 @@ async function downloadSelectedChapters() {
         STATE.isPlaying = false;
 
         // 2. New session → kill old workers, clear queues
+        const prevSessionId = STATE.sessionId;
         STATE.sessionId++;
+        window.VietTinyEngine?.cancelSession?.(prevSessionId);
         STATE.appendQueue = [];
         STATE.chunkTimings = [];
         STATE.fetchingSet.clear();
@@ -7114,10 +7194,14 @@ async function downloadSelectedChapters() {
         chapterInfo.innerText = tr('dl-parts', '{done}/{total} đoạn', { done: 0, total: STATE.downloadExpected });
         statusEl.innerText = tr('dl-dispatching', 'Đang gửi {total} đoạn đi đọc song song…', { total: STATE.downloadExpected });
 
-        console.log(`[Download] Starting 50-worker parallel download: ${STATE.downloadExpected} chunks across ${chapters.length} chapters`);
+        const isVietTinyDownload = isVietTinyVoice(voice);
+        console.log(`[Download] Starting ${isVietTinyDownload ? 'local VietTiny' : '50-worker parallel'} download: ${STATE.downloadExpected} chunks across ${chapters.length} chapters`);
 
-        // 4. Ensure WebSocket is connected (workers are needed!)
-        if (!(await waitForWebSocket(() => !STATE.isDownloading))) {
+        // 4. Ensure WebSocket is connected for server voices
+        if (isVietTinyDownload && !canUseVietTiny()) {
+            throw new Error('Trình duyệt không hỗ trợ VietTiny-TTS (WASM).');
+        }
+        if (!isVietTinyDownload && !(await waitForWebSocket(() => !STATE.isDownloading))) {
             throw new Error(STATE.isDownloading ? "WebSocket connection timeout." : 'Download cancelled by user.');
         }
 
@@ -7224,8 +7308,12 @@ async function downloadSelectedChapters() {
         setTOCDownloadButton(downloadBtn, '');
 
         // Close WebSocket after download (free backend resources)
-        closeWebSocketIntentionally();
-        document.getElementById('status-indicator').innerText = tr('status-disconnected', 'Disconnected');
+        if (!isVietTinyVoice(STATE.settings.voice)) {
+            closeWebSocketIntentionally();
+            document.getElementById('status-indicator').innerText = tr('status-disconnected', 'Disconnected');
+        } else {
+            document.getElementById('status-indicator').innerText = tr('status-ready', 'Ready');
+        }
         setPlayIcon(false);
     }
 }
@@ -7234,8 +7322,10 @@ function stopDownload() {
     console.log('[Download] User stopped download.');
     STATE.isDownloading = false;
 
-    // Increment session to invalidate all in-flight WS responses
+    const prevSessionId = STATE.sessionId;
     STATE.sessionId++;
+    window.VietTinyEngine?.cancelSession?.(prevSessionId);
+    STATE.fetchingSet.clear();
 
     // Reject the download promise to exit the await
     if (STATE.downloadReject) {
@@ -7482,7 +7572,9 @@ async function prefetchNext(startChapter, startSentence, count = null, immediate
                     ? BACKGROUND_PREFETCH_CHUNKS
                     : FOREGROUND_PREFETCH_CHUNKS;
             }
-            if (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) {
+            const isVietTiny = isVietTinyVoice(STATE.settings.voice);
+            if (isVietTiny && !canUseVietTiny()) return;
+            if (!isVietTiny && (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN)) {
                 const connected = await waitForWebSocket();
                 if (!connected) return;
             }
@@ -7507,8 +7599,9 @@ async function prefetchNext(startChapter, startSentence, count = null, immediate
             const maxSentences = Math.ceil(effectiveCount * PREFETCH_MAX_COUNT_FACTOR * playbackFactor());
             let aheadChars = 0;
 
+            const maxInFlight = isVietTiny ? 8 : MAX_IN_FLIGHT_PREFETCH;
             for (let i = 0; i < maxSentences && (i < effectiveCount || aheadChars < charBudget); i++) {
-                if (STATE.fetchingSet.size + STATE.streamingRetryTimers.size >= MAX_IN_FLIGHT_PREFETCH) {
+                if (STATE.fetchingSet.size + STATE.streamingRetryTimers.size >= maxInFlight) {
                     break;
                 }
                 // Check if we reached the end of the chapter
@@ -7569,12 +7662,65 @@ async function prefetchNext(startChapter, startSentence, count = null, immediate
                     if (!sentences) break;
                 }
                 if (sentences[currentSentIdx] === undefined) break;
-                if (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN) return;
+                const { voice, pitch, volume } = STATE.settings;
+                const useVietTiny = isVietTinyVoice(voice);
+                if (!useVietTiny && (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN)) return;
 
                 STATE.fetchingSet.add(key);
                 busyIndices.add(key);
                 const text = applySkipDictionary(sentences[currentSentIdx]);
-                const { voice, pitch, volume } = STATE.settings;
+
+                if (useVietTiny) {
+                    const reqSessionId = STATE.sessionId;
+                    const chunkChapIdx = currentChapIdx;
+                    const chunkSentIdx = currentSentIdx;
+                    void window.VietTinyEngine.synthesizeMp3(text, voice, {
+                        sessionId: reqSessionId,
+                        onStatus: (status) => {
+                            if (STATE.sessionId !== reqSessionId || status?.phase !== 'loading-model') return;
+                            document.getElementById('status-indicator').innerText = status.message || 'Đang tải model VietTiny (~6 MB)…';
+                        }
+                    }).then((result) => {
+                        if (result?.cancelled || STATE.sessionId !== reqSessionId || !STATE.currentBook) return;
+                        const isEmpty = !result || result.empty || !result.mp3;
+                        const mp3Buffer = isEmpty ? SILENT_MP3.slice().buffer : result.mp3;
+                        if (!isEmpty) {
+                            const blob = new Blob([mp3Buffer], { type: 'audio/mpeg' });
+                            OFFLINE_MANAGER.saveBlob(STATE.currentBookId, chunkChapIdx, chunkSentIdx, blob);
+                        }
+                        OFFLINE_MANAGER.speeds.set(`${STATE.currentBookId}_${key}`, 1.0);
+                        STATE.appendQueue.push({
+                            index: chunkSentIdx,
+                            chapterIndex: chunkChapIdx,
+                            sessionId: reqSessionId,
+                            data: mp3Buffer,
+                            ttsSpeed: 1.0,
+                            metadata: []
+                        });
+                        processAppendQueue();
+                    }).catch((err) => {
+                        console.error(`[VietTiny] Prefetch failed for ${key}:`, err);
+                        if (STATE.sessionId === reqSessionId && STATE.currentBook) {
+                            STATE.appendQueue.push({
+                                index: chunkSentIdx,
+                                chapterIndex: chunkChapIdx,
+                                sessionId: reqSessionId,
+                                data: SILENT_MP3.slice().buffer,
+                                ttsSpeed: 1.0,
+                                metadata: []
+                            });
+                            processAppendQueue();
+                        }
+                    }).finally(() => {
+                        if (STATE.sessionId === reqSessionId) {
+                            STATE.fetchingSet.delete(key);
+                            updatePrefetchUI();
+                        }
+                    });
+                    currentSentIdx++;
+                    continue;
+                }
+
                 const rate = ttsRate();
 
                 STATE.ws.send(JSON.stringify({
@@ -7663,7 +7809,8 @@ async function startPlaybackAt(index, expectedLoadGeneration, isSuperseded) {
     await OFFLINE_MANAGER.clearCache();
     if (!isCurrentPlayback()) return;
 
-    if (!(await waitForWebSocket())) {
+    const isVietTiny = isVietTinyVoice(STATE.settings.voice);
+    if (!isVietTiny && !(await waitForWebSocket())) {
         if (!isCurrentPlayback()) return;
         document.getElementById('status-indicator').innerText = connectionFailedStatus();
         return;
@@ -7709,6 +7856,54 @@ async function startPlaybackAt(index, expectedLoadGeneration, isSuperseded) {
             metadata: []
         });
         processAppendQueue();
+    } else if (isVietTiny) {
+        if (!isCurrentPlayback()) return;
+        if (!canUseVietTiny()) {
+            document.getElementById('status-indicator').innerText = 'Trình duyệt không hỗ trợ VietTiny-TTS (WASM)';
+            return;
+        }
+        const startKey = `${STATE.currentChapterIndex}_${index}`;
+        STATE.fetchingSet.add(startKey);
+        let result;
+        try {
+            result = await window.VietTinyEngine.synthesizeMp3(applySkipDictionary(sentences[index]), voice, {
+                sessionId: currentSessionId,
+                onStatus: (status) => {
+                    if (STATE.sessionId !== currentSessionId || !isCurrentPlayback()) return;
+                    if (status?.phase === 'loading-model') {
+                        document.getElementById('status-indicator').innerText = status.message || 'Đang tải model VietTiny (~6 MB)…';
+                    } else if (status?.phase === 'ready' || status?.phase === 'synthesizing') {
+                        document.getElementById('status-indicator').innerText = tr('status-buffering', 'Buffering…');
+                    }
+                }
+            });
+        } catch (err) {
+            console.error('[VietTiny] Start synthesis failed:', err);
+            if (STATE.sessionId === currentSessionId && isCurrentPlayback()) {
+                document.getElementById('status-indicator').innerText = err?.message || 'Lỗi tổng hợp giọng VietTiny';
+            }
+            return;
+        } finally {
+            if (STATE.sessionId === currentSessionId) STATE.fetchingSet.delete(startKey);
+        }
+        if (result?.cancelled || STATE.sessionId !== currentSessionId || !isCurrentPlayback()) return;
+        const isEmpty = !result || result.empty || !result.mp3;
+        const mp3Buffer = isEmpty ? SILENT_MP3.slice().buffer : result.mp3;
+        if (!isEmpty) {
+            const blob = new Blob([mp3Buffer], { type: 'audio/mpeg' });
+            OFFLINE_MANAGER.saveBlob(STATE.currentBookId, STATE.currentChapterIndex, index, blob);
+        }
+        OFFLINE_MANAGER.speeds.set(`${STATE.currentBookId}_${startKey}`, 1.0);
+        STATE.appendQueue.push({
+            index: index,
+            chapterIndex: STATE.currentChapterIndex,
+            sessionId: currentSessionId,
+            data: mp3Buffer,
+            ttsSpeed: 1.0,
+            metadata: []
+        });
+        processAppendQueue();
+        prefetchNext(STATE.currentChapterIndex, index, null, true);
     } else {
         if (!isCurrentPlayback()) return;
         // Request the new starting sentence
@@ -7868,13 +8063,17 @@ async function togglePlayback() {
         }
         STATE.playIntentAt = Date.now();
         setPlayLoading();
-        document.getElementById('status-indicator').innerText = tr('status-connecting', 'Connecting…');
-        const connected = await waitForWebSocket();
-        STATE.playLoading = false;
-        if (!connected) {
-            setPlayIcon(false);
-            document.getElementById('status-indicator').innerText = connectionFailedStatus();
-            return;
+        if (!isVietTinyVoice()) {
+            document.getElementById('status-indicator').innerText = tr('status-connecting', 'Connecting…');
+            const connected = await waitForWebSocket();
+            STATE.playLoading = false;
+            if (!connected) {
+                setPlayIcon(false);
+                document.getElementById('status-indicator').innerText = connectionFailedStatus();
+                return;
+            }
+        } else {
+            STATE.playLoading = false;
         }
         if (STATE.chunkTimings.length === 0) {
             await playFromSentence(STATE.currentSentenceIndex);
@@ -7920,7 +8119,11 @@ audio.onplay = async () => {
     }
 
     // FIX: Auto-reconnect if WebSocket is closed (e.g. resumed from Bluetooth/Background)
-    if (STATE.currentBook && (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN)) {
+    if (STATE.currentBook && isVietTinyVoice()) {
+        if (STATE.currentSentenceIndex !== -1) {
+            prefetchNext(STATE.currentChapterIndex, STATE.currentSentenceIndex);
+        }
+    } else if (STATE.currentBook && (!STATE.ws || STATE.ws.readyState !== WebSocket.OPEN)) {
         console.log("Playback resumed but WebSocket is closed. Reconnecting...");
         try {
             const connected = await waitForWebSocket();
@@ -9444,7 +9647,7 @@ setInterval(() => {
 
     if (STATE.stallCount >= 5) {
         // Another tab or device holds the account's socket; reconnecting now would only be refused again.
-        if (wsRefusedRecently()) {
+        if (!isVietTinyVoice() && wsRefusedRecently()) {
             STATE.stallCount = 0;
             document.getElementById('status-indicator').innerText = tr('status-conn-busy', 'Listening in another tab or device');
         } else {
@@ -9492,7 +9695,8 @@ async function handlePlaybackStall() {
     // still waiting for its first sentence). Reconnecting would cancel exactly
     // that work on the server, so wait; only a stall lasting ~60s (12 checks
     // of 5s) escalates to the reset stages below.
-    const wsOpen = STATE.ws && STATE.ws.readyState === WebSocket.OPEN;
+    const useVietTiny = isVietTinyVoice();
+    const wsOpen = useVietTiny || (STATE.ws && STATE.ws.readyState === WebSocket.OPEN);
     STATE._stallWaitCount = (STATE._stallWaitCount || 0) + 1;
     if (wsOpen && STATE._stallWaitCount < 12) {
         const waitingForFirstChunk = STATE.chunkTimings.length === 0;
@@ -9504,7 +9708,9 @@ async function handlePlaybackStall() {
         } else {
             console.warn("[Stall] Waiting for TTS, skipping reset");
         }
-        document.getElementById('status-indicator').innerText = tr('status-tts-wait', 'Đang chờ máy chủ TTS…');
+        document.getElementById('status-indicator').innerText = useVietTiny
+            ? 'Đang chờ tổng hợp VietTiny…'
+            : tr('status-tts-wait', 'Đang chờ máy chủ TTS…');
         return;
     }
     STATE._stallWaitCount = 0;
@@ -9518,6 +9724,21 @@ async function handlePlaybackStall() {
         console.warn(`[Stall Stage 1] Soft Reset Attempt #${currentAttempt}...`);
         document.getElementById('status-indicator').innerText = tr('status-stalled', 'Stalled · recovering ({n})…', { n: currentAttempt });
         document.getElementById('status-indicator').style.color = "#FFD700";
+
+        if (useVietTiny) {
+            const prevSessionId = STATE.sessionId;
+            STATE.sessionId++;
+            window.VietTinyEngine?.cancelSession?.(prevSessionId);
+            STATE.fetchingSet.clear();
+            clearStreamingRetries();
+            STATE.appendQueue = [];
+            setTimeout(() => {
+                if (STATE.isPlaying) {
+                    prefetchNext(STATE.lastAppendedChapter, STATE.lastAppendedIndex, null, true);
+                }
+            }, 500);
+            return;
+        }
 
         // Reconnect WebSocket
         closeWebSocketIntentionally();
@@ -10308,64 +10529,84 @@ async function loadAvailableVoices() {
         window.ConsolePlayer?.syncMirrors?.();
     };
 
+    const existingEdgeGroup = [...voiceSelect.querySelectorAll('optgroup')]
+        .find(g => g.label === 'Edge TTS') || voiceSelect.querySelector('optgroup');
+    const edgeOptions = existingEdgeGroup
+        ? [...existingEdgeGroup.querySelectorAll('option')]
+        : [...voiceSelect.children].filter(node => node.tagName === 'OPTION');
+    const edgeGroup = document.createElement('optgroup');
+    edgeGroup.label = 'Edge TTS';
+    edgeOptions.forEach(opt => edgeGroup.appendChild(opt));
+
+    const groups = [edgeGroup];
+
+    const vietTinySupported = canUseVietTiny();
+    if (vietTinySupported) {
+        const vietTinyVoices = window.VietTinyEngine?.getVoices?.() || [];
+        if (vietTinyVoices.length > 0) {
+            const vietTinyGroup = document.createElement('optgroup');
+            vietTinyGroup.label = 'VietTiny-TTS (Trình duyệt)';
+            for (const v of vietTinyVoices) {
+                if (!v || !v.id) continue;
+                const opt = document.createElement('option');
+                opt.value = String(v.id);
+                opt.textContent = String(v.label || v.name || v.id);
+                vietTinyGroup.appendChild(opt);
+            }
+            if (vietTinyGroup.children.length > 0) groups.push(vietTinyGroup);
+        }
+    }
+
+    let serverDefaultVoice = '';
+    let bambuAvailable = false;
+    let fetchSucceeded = false;
     try {
         const res = await fetch('/api/voices');
-        if (!res.ok) {
-            if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(false);
-            return;
+        if (res.ok) {
+            fetchSucceeded = true;
+            const data = await res.json();
+            serverDefaultVoice = typeof data?.default_voice === 'string' ? data.default_voice.trim() : '';
+            const bambu = data?.providers?.bambu;
+            if (bambu?.enabled && Array.isArray(bambu.voices) && bambu.voices.length > 0) {
+                const bambuGroup = document.createElement('optgroup');
+                bambuGroup.label = 'Bambu Breeze (Local)';
+                for (const v of bambu.voices) {
+                    if (!v || !v.id) continue;
+                    const opt = document.createElement('option');
+                    opt.value = String(v.id);
+                    opt.textContent = String(v.label || v.id);
+                    bambuGroup.appendChild(opt);
+                }
+                if (bambuGroup.children.length > 0) {
+                    groups.push(bambuGroup);
+                    bambuAvailable = true;
+                }
+            }
         }
-        const data = await res.json();
-        const bambu = data?.providers?.bambu;
-        if (!bambu?.enabled || !Array.isArray(bambu.voices) || bambu.voices.length === 0) {
-            if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(true);
-            return;
-        }
+    } catch (_) {}
 
-        const bambuGroup = document.createElement('optgroup');
-        bambuGroup.label = 'Bambu Breeze (Local)';
-        for (const v of bambu.voices) {
-            if (!v || !v.id) continue;
-            const opt = document.createElement('option');
-            opt.value = String(v.id);
-            opt.textContent = String(v.label || v.id);
-            bambuGroup.appendChild(opt);
-        }
+    voiceSelect.replaceChildren(...groups);
 
-        if (bambuGroup.children.length === 0) {
-            if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(true);
-            return;
-        }
+    let hasSavedVoice = false;
+    try {
+        const rawLocal = localStorage.getItem(LOCAL_SETTINGS_KEY);
+        hasSavedVoice = Boolean(rawLocal && JSON.parse(rawLocal)?.voice);
+    } catch (_) {}
+    const desiredVoice = (!hasSavedVoice && serverDefaultVoice)
+        ? serverDefaultVoice
+        : (STATE.settings.voice || voiceSelect.value);
 
-        let hasSavedVoice = false;
-        try {
-            const rawLocal = localStorage.getItem(LOCAL_SETTINGS_KEY);
-            hasSavedVoice = Boolean(rawLocal && JSON.parse(rawLocal)?.voice);
-        } catch (_) {}
-        const serverDefaultVoice = typeof data?.default_voice === 'string' ? data.default_voice.trim() : '';
-        const desiredVoice = (!hasSavedVoice && serverDefaultVoice)
-            ? serverDefaultVoice
-            : (STATE.settings.voice || voiceSelect.value);
-        const existingEdgeGroup = voiceSelect.querySelector('optgroup');
-        const edgeOptions = existingEdgeGroup
-            ? [...existingEdgeGroup.querySelectorAll('option')]
-            : [...voiceSelect.children].filter(node => node.tagName === 'OPTION');
-
-        const edgeGroup = document.createElement('optgroup');
-        edgeGroup.label = 'Edge TTS';
-        edgeOptions.forEach(opt => edgeGroup.appendChild(opt));
-
-        voiceSelect.replaceChildren(edgeGroup, bambuGroup);
-
-        const hasDesired = [...voiceSelect.options].some(opt => opt.value === desiredVoice);
-        if (hasDesired) {
-            STATE.settings.voice = desiredVoice;
-            voiceSelect.value = desiredVoice;
-            window.ConsolePlayer?.syncMirrors?.();
-        } else {
-            fallbackToDefaultVoice(true);
-        }
-    } catch (_) {
-        if (String(STATE.settings.voice || '').startsWith('bambu:')) fallbackToDefaultVoice(false);
+    const hasDesired = [...voiceSelect.options].some(opt => opt.value === desiredVoice);
+    if (hasDesired) {
+        STATE.settings.voice = desiredVoice;
+        voiceSelect.value = desiredVoice;
+        window.ConsolePlayer?.syncMirrors?.();
+    } else if (String(desiredVoice || '').startsWith('bambu:') && !bambuAvailable) {
+        fallbackToDefaultVoice(fetchSucceeded);
+    } else if (String(desiredVoice || '').startsWith('viettiny:') && !vietTinySupported) {
+        fallbackToDefaultVoice(true);
+    } else {
+        fallbackToDefaultVoice(fetchSucceeded);
     }
 }
 
