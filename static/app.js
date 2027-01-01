@@ -4,6 +4,8 @@ import { compressImageForStorage, IMAGE_MAX_BYTES } from "./js/image-manager.js"
 import { toggleSidebar, trapTab, paintRange, normalizeThemeId, applyTheme as applyThemeTokens, ensureReaderFont, readerFontStack, DEFAULT_READER_FONT } from "./js/modules/ui-interactions.js";
 import { AccountSessions } from "./js/modules/account-sessions.js";
 import { createAccountMenu } from "./js/modules/account-menu.js";
+import { createOnboardingController } from "./js/modules/onboarding.js";
+import { applyLanguage } from "./js/modules/i18n.js";
 import { displayTitle, shortChapterTitle } from "./js/modules/utils.js";
 import { openLayer, closeLayer } from "./js/modules/layer-history.js";
 
@@ -11,6 +13,7 @@ import { openLayer, closeLayer } from "./js/modules/layer-history.js";
 let app, auth, db;
 let accountSessions = null;
 let accountMenu = null;
+let onboarding = null;
 let bookSearch = null;
 let bookSearchLoad = null;
 let bookSearchCheck = 0;
@@ -497,6 +500,17 @@ async function startFirebase() {
                 onSync: () => { void syncLibraryNow(); },
                 syncLabel: librarySyncLabel
             });
+            onboarding = createOnboardingController({
+                sessions: accountSessions,
+                onError: message => APP_STATUS.error(message),
+                getLang: () => uiLang(),
+                setLang: lang => {
+                    try { localStorage.setItem('ui-lang', lang); } catch (_) {}
+                    applyLanguage(lang);
+                    window.SettingsSheet?.syncLang?.(lang);
+                    onboarding?.syncLanguage();
+                }
+            });
             await accountSessions.start();
         }
 
@@ -524,6 +538,7 @@ async function handleAccountSession(session) {
         await leaveAccount({ save: false });
         accountMenu?.render();
         renderSignedOutLibrary();
+        onboarding?.onAuthSettled(null);
         return;
     }
 
@@ -532,6 +547,7 @@ async function handleAccountSession(session) {
     db = attachFirestore(app);
     STATE.user = session.user;
     accountMenu?.render();
+    onboarding?.onAuthSettled(session.user);
     void syncBookSearch();
 
     void STATS_MANAGER.load();
@@ -2455,6 +2471,7 @@ function paintIdlePlayerTitle() {
 if (!STATE.currentBook) paintIdlePlayerTitle();
 
 window.addEventListener('uilanguagechange', () => {
+    onboarding?.syncLanguage();
     if (libraryView.status !== 'idle') renderLibraryViews();
     // The reader top bar carries data-i18n for its empty state; put the open book back.
     if (STATE.currentBook) {
@@ -10294,6 +10311,10 @@ document.querySelectorAll('[data-type-group] > button').forEach(btn => {
 document.getElementById('reader-type-more')?.addEventListener('click', () => {
     closeReaderTypePanel();
     window.SettingsSheet?.open('display');
+});
+document.getElementById('settings-open-guide-btn')?.addEventListener('click', () => {
+    window.SettingsSheet?.close?.();
+    onboarding?.openGuide({ mode: 'manual', user: STATE.user });
 });
 syncReaderTypePanel();
 

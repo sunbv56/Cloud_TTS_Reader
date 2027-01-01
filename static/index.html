@@ -74,6 +74,7 @@
     <link rel="stylesheet" href="/static/css/redesign-tokens-layout.css">
     <link rel="stylesheet" href="/static/css/redesign-player-reader.css">
     <link rel="stylesheet" href="/static/css/redesign-sheets-modals.css">
+    <link rel="stylesheet" href="/static/css/onboarding.css">
 </head>
 
 <body class="app-body" data-view="discovery">
@@ -1063,6 +1064,17 @@
                 </div>
                 <p class="field-note" data-i18n="stats-note">Chỉ tính lúc đang phát và đã đăng nhập. Bỏ một ngày thì chuỗi tính lại từ 1.</p>
             </section>
+
+            <section id="settings-guide" class="set-group" aria-labelledby="settings-guide-h">
+                <h3 id="settings-guide-h" class="set-group__title" data-i18n="ob-settings-group">Hướng dẫn</h3>
+                <div class="set-row ob-settings-row">
+                    <span class="set-row__label"><span data-i18n="ob-settings-label">Hướng dẫn nhanh</span><small data-i18n="ob-settings-desc">4 bước về kệ sách, trình phát, trang đọc và đồng bộ</small></span>
+                    <button id="settings-open-guide-btn" type="button" class="btn">
+                        <svg class="ic ic--sm" aria-hidden="true"><use href="#i-info"/></svg>
+                        <span data-i18n="onboarding-reopen-guide">Xem lại hướng dẫn sử dụng</span>
+                    </button>
+                </div>
+            </section>
         </div>
     </section>
 
@@ -1405,6 +1417,196 @@ Nội dung chương hai...</pre>
                 <span id="pocket-exit-label" data-i18n="pocket-mode-exit">Chạm 2 lần để mở màn hình</span>
             </button>
             <span class="pocket__hint" data-i18n="pocket-anti-accidental-hint">Chống chạm nhầm khi để trong túi hoặc trên gối</span>
+        </div>
+    </div>
+
+    <!-- Onboarding: mandatory Google sign-in gate -->
+    <div id="onboarding-auth-modal" class="modal ob-modal ob-modal--auth hidden" role="dialog" aria-modal="true" aria-labelledby="onboarding-auth-title" aria-describedby="onboarding-auth-sub">
+        <div class="modal__scrim ob-scrim"></div>
+        <div class="ob-card ob-card--auth" role="document">
+            <div class="ob-topbar">
+                <div class="ob-brand">
+                    <svg class="wordmark__mark" aria-hidden="true"><use href="#i-logo"/></svg>
+                    <span>NOVA</span>
+                </div>
+                <div class="seg ob-lang" role="group" aria-label="Language">
+                    <button id="onboarding-lang-vi" type="button" data-ob-lang="vi" aria-pressed="true">VI</button>
+                    <button id="onboarding-lang-en" type="button" data-ob-lang="en" aria-pressed="false">EN</button>
+                </div>
+            </div>
+            <div class="ob-auth-grid">
+                <div class="ob-welcome">
+                    <p class="ob-kicker" data-i18n="ob-welcome-kicker">Đọc &amp; nghe truyện chữ</p>
+                    <h1 id="onboarding-auth-title" class="ob-title" data-i18n="ob-welcome-title">Nghe truyện chữ bằng giọng đọc tự nhiên</h1>
+                    <p id="onboarding-auth-sub" class="ob-sub" data-i18n="ob-welcome-sub">Đăng nhập Google để mở kệ sách của bạn, nhớ đúng câu đang nghe và đồng bộ trên mọi thiết bị.</p>
+                    <ul class="ob-highlights">
+                        <li class="ob-highlight-item">
+                            <span class="ob-highlight-icon" aria-hidden="true"><svg class="ic ic--sm"><use href="#i-upload"/></svg></span>
+                            <span class="ob-highlight-text">
+                                <strong data-i18n="ob-feat-1-title">Nhập truyện linh hoạt</strong>
+                                <span data-i18n="ob-feat-1-desc">Hỗ trợ .txt, .epub và .pdf kèm ảnh bìa, tự tách chương.</span>
+                            </span>
+                        </li>
+                        <li class="ob-highlight-item">
+                            <span class="ob-highlight-icon" aria-hidden="true"><svg class="ic ic--sm"><use href="#i-headphones"/></svg></span>
+                            <span class="ob-highlight-text">
+                                <strong data-i18n="ob-feat-2-title">Nghe mượt, dễ chỉnh</strong>
+                                <span data-i18n="ob-feat-2-desc">Chỉnh tốc độ 0.5×–5×, cao độ, khoảng lặng và hẹn giờ tắt.</span>
+                            </span>
+                        </li>
+                        <li class="ob-highlight-item">
+                            <span class="ob-highlight-icon" aria-hidden="true"><svg class="ic ic--sm"><use href="#i-sync"/></svg></span>
+                            <span class="ob-highlight-text">
+                                <strong data-i18n="ob-feat-3-title">Đồng bộ đúng từng câu</strong>
+                                <span data-i18n="ob-feat-3-desc">Tự lưu vị trí đang đọc trên đám mây, mở máy khác nghe tiếp ngay.</span>
+                            </span>
+                        </li>
+                        <li class="ob-highlight-item">
+                            <span class="ob-highlight-icon" aria-hidden="true"><svg class="ic ic--sm"><use href="#i-screen-off"/></svg></span>
+                            <span class="ob-highlight-text">
+                                <strong data-i18n="ob-feat-4-title">Đọc êm &amp; nghe tắt màn hình</strong>
+                                <span data-i18n="ob-feat-4-desc">6 giao diện, chế độ chỉ đọc và khoá chạm khi để trong túi.</span>
+                            </span>
+                        </li>
+                    </ul>
+                </div>
+                <div class="ob-auth-panel">
+                    <h2 class="ob-panel-title" data-i18n="ob-signin-heading">Bắt đầu với Google</h2>
+                    <p class="ob-panel-desc" data-i18n="ob-signin-desc">Đăng nhập để tạo kệ sách riêng tư và giữ tiến độ nghe của bạn trên mọi máy.</p>
+                    <div id="onboarding-auth-error" class="ob-error" role="alert" hidden></div>
+                    <button id="onboarding-google-btn" type="button" class="btn btn--primary ob-google-btn">
+                        <svg class="ic ob-btn-icon" aria-hidden="true"><use href="#i-google"/></svg>
+                        <svg class="ic ob-btn-spinner" aria-hidden="true"><use href="#i-spinner"/></svg>
+                        <span id="onboarding-google-label" data-i18n="ob-signin-cta">Đăng nhập với Google</span>
+                    </button>
+                    <button id="onboarding-preview-guide-btn" type="button" class="btn ob-preview-btn">
+                        <svg class="ic ic--sm" aria-hidden="true"><use href="#i-info"/></svg>
+                        <span data-i18n="ob-preview-guide">Xem nhanh hướng dẫn</span>
+                    </button>
+                    <p class="ob-footnote" data-i18n="ob-signin-note">Chỉ dùng để định danh kệ sách và đồng bộ tiến độ. Bạn có thể chuyển tối đa 5 tài khoản trên một thiết bị.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Onboarding: 4-step interactive guide modal -->
+    <div id="onboarding-guide-modal" class="modal ob-modal ob-modal--guide hidden" role="dialog" aria-modal="true" aria-labelledby="onboarding-guide-title">
+        <div id="onboarding-guide-scrim" class="modal__scrim ob-scrim"></div>
+        <div class="ob-card ob-card--guide" role="document">
+            <div class="ob-guide-head">
+                <div class="ob-guide-head__text">
+                    <p id="onboarding-guide-greeting" class="ob-kicker"></p>
+                    <h2 id="onboarding-guide-title" class="ob-guide-title" data-i18n="ob-guide-title">Hướng dẫn nhanh NOVA</h2>
+                </div>
+                <div class="ob-guide-head__meta">
+                    <span id="onboarding-step-counter" class="ob-step-counter mono" aria-live="polite">1 / 4</span>
+                    <button id="onboarding-guide-close" type="button" class="icon-btn" aria-label="Đóng" data-i18n-aria="close">
+                        <svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div id="onboarding-step-tabs" class="ob-step-tabs" role="tablist" data-i18n-aria="ob-guide-tablist-label" aria-label="Các bước hướng dẫn">
+                <button id="ob-tab-0" type="button" class="ob-step-tab" role="tab" data-ob-step="0" aria-selected="true" aria-controls="ob-slide-0">
+                    <span class="ob-step-tab__num mono">1</span>
+                    <span class="ob-step-tab__label" data-i18n="ob-step-0-tab">Kệ sách</span>
+                </button>
+                <button id="ob-tab-1" type="button" class="ob-step-tab" role="tab" data-ob-step="1" aria-selected="false" aria-controls="ob-slide-1">
+                    <span class="ob-step-tab__num mono">2</span>
+                    <span class="ob-step-tab__label" data-i18n="ob-step-1-tab">Trình phát</span>
+                </button>
+                <button id="ob-tab-2" type="button" class="ob-step-tab" role="tab" data-ob-step="2" aria-selected="false" aria-controls="ob-slide-2">
+                    <span class="ob-step-tab__num mono">3</span>
+                    <span class="ob-step-tab__label" data-i18n="ob-step-2-tab">Trang đọc</span>
+                </button>
+                <button id="ob-tab-3" type="button" class="ob-step-tab" role="tab" data-ob-step="3" aria-selected="false" aria-controls="ob-slide-3">
+                    <span class="ob-step-tab__num mono">4</span>
+                    <span class="ob-step-tab__label" data-i18n="ob-step-3-tab">Đồng bộ</span>
+                </button>
+            </div>
+
+            <div id="onboarding-guide-slides" class="ob-slides">
+                <section id="ob-slide-0" class="ob-slide" data-ob-slide="0" role="tabpanel" aria-labelledby="ob-tab-0">
+                    <div class="ob-visual-card" aria-hidden="true">
+                        <div class="ob-pills">
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-upload"/></svg><span data-i18n="ob-vis-upload-drop">.txt · .epub · .pdf</span></span>
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-search"/></svg><span data-i18n="ob-vis-filter-label">Tìm &amp; lọc kệ sách</span></span>
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-book"/></svg><span data-i18n="ob-vis-views-label">Lưới bìa · Danh sách</span></span>
+                        </div>
+                    </div>
+                    <h3 class="ob-slide-title" data-i18n="ob-step-0-title">Kệ sách &amp; Nhập truyện</h3>
+                    <p class="ob-slide-desc" data-i18n="ob-step-0-desc">Thêm file truyện từ máy hoặc kéo thả thẳng vào cửa sổ để bắt đầu nghe.</p>
+                    <ul class="ob-tips">
+                        <li data-i18n="ob-step-0-tip-1">Hỗ trợ .txt, .epub và .pdf (tối đa 25 MB), có thể kèm ảnh bìa và minh hoạ.</li>
+                        <li data-i18n="ob-step-0-tip-2">Lọc theo Đang nghe, Tất cả hoặc Đã xong; tìm nhanh theo tên truyện hoặc nội dung.</li>
+                        <li data-i18n="ob-step-0-tip-3">Đổi giữa chế độ lưới bìa và danh sách, hoặc kéo thả file trực tiếp lên kệ sách.</li>
+                    </ul>
+                </section>
+
+                <section id="ob-slide-1" class="ob-slide" data-ob-slide="1" role="tabpanel" aria-labelledby="ob-tab-1" hidden>
+                    <div class="ob-visual-card" aria-hidden="true">
+                        <div class="ob-pills">
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-play"/></svg><span data-i18n="ob-vis-speed-label">Tốc độ 0.5×–5×</span></span>
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-moon"/></svg><span data-i18n="ob-vis-sleep-label">Hẹn giờ tắt</span></span>
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-sliders"/></svg><span data-i18n="ob-vis-voice-label">Giọng đọc trong Cài đặt</span></span>
+                        </div>
+                    </div>
+                    <h3 class="ob-slide-title" data-i18n="ob-step-1-title">Trình phát &amp; Giọng đọc</h3>
+                    <p class="ob-slide-desc" data-i18n="ob-step-1-desc">Điều khiển việc nghe ngay ở thanh phát phía dưới màn hình, kể cả khi bạn đang duyệt kệ sách.</p>
+                    <ul class="ob-tips">
+                        <li data-i18n="ob-step-1-tip-1">Bấm nút tốc độ để đổi nhanh từ 0.5× đến 5×, hoặc nhấn giữ để chỉnh mịn từng 0.05×.</li>
+                        <li data-i18n="ob-step-1-tip-2">Đặt hẹn giờ tắt theo số phút tuỳ chọn hoặc dừng tự động khi hết chương.</li>
+                        <li data-i18n="ob-step-1-tip-3">Vào Cài đặt để chọn giọng đọc, chỉnh cao độ, khoảng lặng giữa câu và từ điển bỏ/thay chữ.</li>
+                    </ul>
+                </section>
+
+                <section id="ob-slide-2" class="ob-slide" data-ob-slide="2" role="tabpanel" aria-labelledby="ob-tab-2" hidden>
+                    <div class="ob-visual-card" aria-hidden="true">
+                        <div class="ob-pills">
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-aa"/></svg><span data-i18n="ob-vis-theme-label">6 giao diện &amp; chữ Aa</span></span>
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-book"/></svg><span data-i18n="ob-vis-readonly-label">Chỉ đọc không âm thanh</span></span>
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-screen-off"/></svg><span data-i18n="ob-vis-pocket-label">Nghe tắt màn hình</span></span>
+                        </div>
+                    </div>
+                    <h3 class="ob-slide-title" data-i18n="ob-step-2-title">Trang đọc &amp; Nghe tắt màn hình</h3>
+                    <p class="ob-slide-desc" data-i18n="ob-step-2-desc">Tuỳ chỉnh trang đọc dễ chịu cho mắt ban ngày lẫn ban đêm, hoặc chuyển sang chỉ nghe.</p>
+                    <ul class="ob-tips">
+                        <li data-i18n="ob-step-2-tip-1">Mở bảng Aa để chỉnh phông chữ, cỡ chữ, giãn dòng, độ rộng cột và chọn 1 trong 6 giao diện.</li>
+                        <li data-i18n="ob-step-2-tip-2">Bật chế độ Chỉ đọc để ẩn thanh phát và đọc yên tĩnh không phát âm thanh khi chạm câu.</li>
+                        <li data-i18n="ob-step-2-tip-3">Dùng chế độ Nghe tắt màn hình (Pocket Mode) chống chạm nhầm; chạm 2 lần để mở khoá.</li>
+                    </ul>
+                </section>
+
+                <section id="ob-slide-3" class="ob-slide" data-ob-slide="3" role="tabpanel" aria-labelledby="ob-tab-3" hidden>
+                    <div class="ob-visual-card" aria-hidden="true">
+                        <div class="ob-pills">
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-sync"/></svg><span data-i18n="ob-vis-sync-label">Tự lưu đúng câu</span></span>
+                            <span class="ob-pill"><svg class="ic ic--sm"><use href="#i-user"/></svg><span data-i18n="ob-vis-accounts-label">Tối đa 5 tài khoản</span></span>
+                        </div>
+                        <div class="ob-kbd-row">
+                            <span class="ob-kbd-item"><kbd>Space</kbd><span data-i18n="ob-vis-key-play">Phát / dừng</span></span>
+                            <span class="ob-kbd-item"><kbd>←</kbd><kbd>→</kbd><span data-i18n="ob-vis-key-sentence">Chuyển câu</span></span>
+                            <span class="ob-kbd-item"><kbd>[</kbd><kbd>]</kbd><span data-i18n="ob-vis-key-chapter">Chuyển chương</span></span>
+                        </div>
+                    </div>
+                    <h3 class="ob-slide-title" data-i18n="ob-step-3-title">Đồng bộ &amp; Phím tắt</h3>
+                    <p class="ob-slide-desc" data-i18n="ob-step-3-desc">Tiến độ nghe được giữ an toàn trên đám mây và điều khiển nhanh bằng bàn phím trên máy tính.</p>
+                    <ul class="ob-tips">
+                        <li data-i18n="ob-step-3-tip-1">Tự động lưu đúng chương và câu đang nghe trên mọi thiết bị đã đăng nhập.</li>
+                        <li data-i18n="ob-step-3-tip-2">Hỗ trợ chuyển nhanh tối đa 5 tài khoản Google ngay trong menu góc trên bên phải.</li>
+                        <li data-i18n="ob-step-3-tip-3">Dùng Space để phát/dừng, ← / → để lùi hoặc tới câu, [ / ] để chuyển chương.</li>
+                    </ul>
+                </section>
+            </div>
+
+            <div class="ob-guide-foot">
+                <button id="onboarding-guide-skip" type="button" class="btn ob-btn-ghost" data-i18n="ob-guide-skip">Bỏ qua</button>
+                <div class="ob-guide-nav">
+                    <button id="onboarding-guide-prev" type="button" class="btn" data-i18n="ob-guide-prev">Trước</button>
+                    <button id="onboarding-guide-next" type="button" class="btn btn--primary" data-i18n="ob-guide-next">Tiếp theo</button>
+                    <button id="onboarding-guide-done" type="button" class="btn btn--primary hidden" data-i18n="ob-guide-done">Bắt đầu nghe</button>
+                </div>
+            </div>
         </div>
     </div>
 
