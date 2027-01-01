@@ -4,6 +4,8 @@ import { compressImageForStorage, IMAGE_MAX_BYTES } from "./js/image-manager.js"
 import { toggleSidebar, trapTab, paintRange, normalizeThemeId, applyTheme as applyThemeTokens, ensureReaderFont, readerFontStack, DEFAULT_READER_FONT } from "./js/modules/ui-interactions.js";
 import { AccountSessions } from "./js/modules/account-sessions.js";
 import { createAccountMenu } from "./js/modules/account-menu.js";
+import { createOnboardingController } from "./js/modules/onboarding.js";
+import { applyLanguage } from "./js/modules/i18n.js";
 import { displayTitle, shortChapterTitle } from "./js/modules/utils.js";
 import { openLayer, closeLayer } from "./js/modules/layer-history.js";
 
@@ -11,6 +13,7 @@ import { openLayer, closeLayer } from "./js/modules/layer-history.js";
 let app, auth, db;
 let accountSessions = null;
 let accountMenu = null;
+let onboarding = null;
 let bookSearch = null;
 let bookSearchLoad = null;
 let bookSearchCheck = 0;
@@ -189,19 +192,177 @@ window.STATE = STATE;
 const DEFAULT_SETTINGS = JSON.parse(JSON.stringify(STATE.settings));
 
 // ── Local-only settings ─────────────────────────────────────────────────────
-// Giọng đọc / tốc độ / pitch / màu chữ... lưu trên máy này (localStorage),
-// áp dụng cho mọi truyện, KHÔNG đồng bộ theo từng sách qua Firestore nữa.
+// Giọng đọc / pitch / màu chữ... lưu trên máy này (localStorage), áp dụng cho
+// mọi truyện. Tốc độ đọc (speed) lưu riêng theo từng tài khoản Google trên server.
 const LOCAL_SETTINGS_KEY = 'reader-settings-v1';
+const ACCOUNT_SPEED_CACHE_PREFIX = 'reader-speed-v1:';
+const MIN_READING_SPEED = 0.5;
+const MAX_READING_SPEED = 5.0;
 
 (function restoreLocalSettings() {
     try {
         const saved = JSON.parse(localStorage.getItem(LOCAL_SETTINGS_KEY) || 'null');
         if (saved && typeof saved === 'object') {
             delete saved.fontSize; // fontSize có khoá riêng 'reader-font-size'
+            delete saved.speed; // speed lưu riêng theo từng tài khoản Google
             STATE.settings = { ...STATE.settings, ...saved };
         }
     } catch (_) { /* JSON hỏng -> giữ mặc định */ }
 })();
+
+const ACCOUNT_SPEED_STATE = {
+    seq: 0,
+    editSeq: 0,
+    dirtyUid: null,
+    timer: null,
+    saveChain: Promise.resolve(),
+};
+
+function normalizeReadingSpeed(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return Math.round(Math.max(MIN_READING_SPEED, Math.min(MAX_READING_SPEED, num)) * 100) / 100;
+}
+
+function accountSpeedCacheKey(uid) {
+    return `${ACCOUNT_SPEED_CACHE_PREFIX}${uid}`;
+}
+
+function readCachedAccountSpeed(uid) {
+    if (!uid) return null;
+    try {
+        return normalizeReadingSpeed(localStorage.getItem(accountSpeedCacheKey(uid)));
+    } catch (_) {
+        return null;
+    }
+}
+
+function writeCachedAccountSpeed(uid, speed) {
+    if (!uid) return;
+    const normalized = normalizeReadingSpeed(speed);
+    if (normalized === null) return;
+    try {
+        localStorage.setItem(accountSpeedCacheKey(uid), String(normalized));
+    } catch (_) { /* private mode */ }
+}
+
+function applySpeedToUI(speed) {
+    const normalized = normalizeReadingSpeed(speed) ?? DEFAULT_SETTINGS.speed;
+    const range = document.getElementById('speed-range');
+    if (range) range.value = String(normalized);
+    const val = document.getElementById('speed-val');
+    if (val && typeof formatSpeed === 'function') {
+        val.innerText = formatSpeed(normalized);
+    }
+    document.dispatchEvent(new CustomEvent('nova:speed-sync', { detail: { speed: normalized } }));
+}
+
+function resetAccountSpeedState() {
+    ACCOUNT_SPEED_STATE.seq += 1;
+    ACCOUNT_SPEED_STATE.dirtyUid = null;
+    ACCOUNT_SPEED_STATE.saveChain = Promise.resolve();
+    if (ACCOUNT_SPEED_STATE.timer) {
+        clearTimeout(ACCOUNT_SPEED_STATE.timer);
+        ACCOUNT_SPEED_STATE.timer = null;
+    }
+    STATE.settings.speed = DEFAULT_SETTINGS.speed;
+    applySpeedToUI(DEFAULT_SETTINGS.speed);
+    if (typeof applyPlaybackRate === 'function') applyPlaybackRate();
+}
+
+async function saveAccountSpeedNow(uid, speed) {
+    const normalized = normalizeReadingSpeed(speed);
+    if (!uid || normalized === null || STATE.user?.uid !== uid) return false;
+    try {
+        const res = await authFetch(`/api/users/${encodeURIComponent(uid)}/settings`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ speed: normalized }),
+        });
+        if (!res.ok) {
+            console.warn('[Settings] Failed to save account speed:', res.status);
+            return false;
+        }
+        if (ACCOUNT_SPEED_STATE.dirtyUid === uid && STATE.settings.speed === normalized) {
+            ACCOUNT_SPEED_STATE.dirtyUid = null;
+        }
+        return true;
+    } catch (err) {
+        console.warn('[Settings] Account speed save error:', err.message);
+        return false;
+    }
+}
+
+function scheduleAccountSpeedSave() {
+    const uid = STATE.user?.uid;
+    if (!uid) return;
+    const speed = normalizeReadingSpeed(STATE.settings.speed);
+    if (speed === null) return;
+    writeCachedAccountSpeed(uid, speed);
+    ACCOUNT_SPEED_STATE.dirtyUid = uid;
+    if (ACCOUNT_SPEED_STATE.timer) clearTimeout(ACCOUNT_SPEED_STATE.timer);
+    ACCOUNT_SPEED_STATE.timer = setTimeout(() => {
+        ACCOUNT_SPEED_STATE.timer = null;
+        if (STATE.user?.uid !== uid) return;
+        const latest = normalizeReadingSpeed(STATE.settings.speed);
+        if (latest === null) return;
+        ACCOUNT_SPEED_STATE.saveChain = ACCOUNT_SPEED_STATE.saveChain
+            .then(() => saveAccountSpeedNow(uid, latest))
+            .catch(() => false);
+    }, 400);
+}
+
+async function flushAccountSpeedSave(uid = STATE.user?.uid) {
+    if (ACCOUNT_SPEED_STATE.timer) {
+        clearTimeout(ACCOUNT_SPEED_STATE.timer);
+        ACCOUNT_SPEED_STATE.timer = null;
+    }
+    if (!uid || ACCOUNT_SPEED_STATE.dirtyUid !== uid) return;
+    const speed = normalizeReadingSpeed(STATE.settings.speed);
+    if (speed === null) return;
+    ACCOUNT_SPEED_STATE.saveChain = ACCOUNT_SPEED_STATE.saveChain
+        .then(() => ACCOUNT_SPEED_STATE.dirtyUid === uid && saveAccountSpeedNow(uid, speed));
+    await ACCOUNT_SPEED_STATE.saveChain;
+}
+
+async function loadAccountSpeed(uid) {
+    if (!uid) return;
+    const seq = ++ACCOUNT_SPEED_STATE.seq;
+    const editSeqAtStart = ACCOUNT_SPEED_STATE.editSeq;
+    const cached = readCachedAccountSpeed(uid);
+    const initial = cached ?? DEFAULT_SETTINGS.speed;
+    STATE.settings.speed = initial;
+    applySpeedToUI(initial);
+    if (typeof applyPlaybackRate === 'function') applyPlaybackRate();
+
+    try {
+        const res = await authFetch(`/api/users/${encodeURIComponent(uid)}/settings`, {
+            cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (
+            STATE.user?.uid !== uid ||
+            seq !== ACCOUNT_SPEED_STATE.seq ||
+            editSeqAtStart !== ACCOUNT_SPEED_STATE.editSeq
+        ) {
+            return;
+        }
+        const serverSpeed = data?.exists ? normalizeReadingSpeed(data.speed) : null;
+        const nextSpeed = serverSpeed ?? DEFAULT_SETTINGS.speed;
+        STATE.settings.speed = nextSpeed;
+        if (serverSpeed !== null) {
+            writeCachedAccountSpeed(uid, serverSpeed);
+        } else {
+            try { localStorage.removeItem(accountSpeedCacheKey(uid)); } catch (_) {}
+        }
+        applySpeedToUI(nextSpeed);
+        if (typeof applyPlaybackRate === 'function') applyPlaybackRate();
+    } catch (err) {
+        console.warn('[Settings] Failed to load account speed:', err.message);
+    }
+}
 
 const NETWORK_DEFAULT_TIMEOUT_MS = 20_000;
 const NETWORK_DEFAULT_RETRIES = 2;
@@ -497,6 +658,17 @@ async function startFirebase() {
                 onSync: () => { void syncLibraryNow(); },
                 syncLabel: librarySyncLabel
             });
+            onboarding = createOnboardingController({
+                sessions: accountSessions,
+                onError: message => APP_STATUS.error(message),
+                getLang: () => uiLang(),
+                setLang: lang => {
+                    try { localStorage.setItem('ui-lang', lang); } catch (_) {}
+                    applyLanguage(lang);
+                    window.SettingsSheet?.syncLang?.(lang);
+                    onboarding?.syncLanguage();
+                }
+            });
             await accountSessions.start();
         }
 
@@ -524,6 +696,7 @@ async function handleAccountSession(session) {
         await leaveAccount({ save: false });
         accountMenu?.render();
         renderSignedOutLibrary();
+        onboarding?.onAuthSettled(null);
         return;
     }
 
@@ -532,9 +705,11 @@ async function handleAccountSession(session) {
     db = attachFirestore(app);
     STATE.user = session.user;
     accountMenu?.render();
+    onboarding?.onAuthSettled(session.user);
     void syncBookSearch();
 
     void STATS_MANAGER.load();
+    void loadAccountSpeed(session.user.uid);
     await refreshLibrary();
     initWebSocket();
     APP_STATUS.set(tr('status-ready', 'Ready'));
@@ -557,8 +732,13 @@ async function leaveAccount({ save }) {
     if (STATE.isDownloading) stopDownload();
 
     const leavingDb = db;
+    const leavingUid = STATE.user?.uid || null;
     if (save && STATE.user && leavingDb) {
-        const flush = Promise.allSettled([saveProgress(true), STATS_MANAGER.syncToFirestore(true)])
+        const flush = Promise.allSettled([
+            saveProgress(true),
+            STATS_MANAGER.syncToFirestore(true),
+            flushAccountSpeedSave(leavingUid),
+        ])
             .then(() => waitForPendingWrites(leavingDb));
         await promiseWithTimeout(flush, 6_000, 'Account switch flush')
             .catch(err => console.warn('[Accounts] Flush before leaving account incomplete:', err));
@@ -586,6 +766,7 @@ async function leaveAccount({ save }) {
     }
 
     STATE.user = null;
+    resetAccountSpeedState();
     STATE.stats = { streak: 0, totalTime: 0, lastReadDate: 'never', booksCompleted: 0 };
     STATS_MANAGER.updateUI();
     STATE.imageManifest = null;
@@ -2460,6 +2641,7 @@ function paintIdlePlayerTitle() {
 if (!STATE.currentBook) paintIdlePlayerTitle();
 
 window.addEventListener('uilanguagechange', () => {
+    onboarding?.syncLanguage();
     if (libraryView.status !== 'idle') renderLibraryViews();
     // The reader top bar carries data-i18n for its empty state; put the open book back.
     if (STATE.currentBook) {
@@ -6311,7 +6493,7 @@ async function loadBook(bookData, bookId, filename, fallbackProgress = null, { a
         // Migration một lần: nếu máy chưa có cài đặt local, hạt giống từ
         // cài đặt cũ của sách đầu tiên được mở sau bản cập nhật này.
         if (!localStorage.getItem(LOCAL_SETTINGS_KEY) && progress.settings) {
-            const { theme, fontSize, ...bookSettings } = progress.settings;
+            const { theme, fontSize, speed, ...bookSettings } = progress.settings;
             STATE.settings = { ...STATE.settings, ...bookSettings };
             persistLocalSettings();
             console.info('[Settings] Seeded local settings from legacy per-book record');
@@ -8478,7 +8660,7 @@ audio.ontimeupdate = async () => {
 // ghi vào Firestore tiến độ của từng truyện nữa.
 function persistLocalSettings() {
     try {
-        const { fontSize, ...core } = STATE.settings;
+        const { fontSize, speed, ...core } = STATE.settings;
         localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(core));
     } catch (err) {
         console.debug('[Settings] Local persist skipped:', err.message);
@@ -8514,9 +8696,10 @@ function formatSpeed(value) {
 
 document.getElementById('speed-range').oninput = (e) => {
     STATE.settings.speed = Math.round(parseFloat(e.target.value) * 100) / 100;
+    ACCOUNT_SPEED_STATE.editSeq += 1;
     document.getElementById('speed-val').innerText = formatSpeed(STATE.settings.speed);
     applyPlaybackRate();
-    scheduleBookSettingsSave();
+    scheduleAccountSpeedSave();
 };
 document.getElementById('gap-range').oninput = (e) => {
     STATE.settings.chunkGap = Math.round(parseFloat(e.target.value) * 100) / 100;
@@ -9151,10 +9334,7 @@ function applySettingsToUI() {
         voiceSelect.value = s.voice;
     }
 
-    if (document.getElementById('speed-range')) {
-        document.getElementById('speed-range').value = s.speed;
-        document.getElementById('speed-val').innerText = formatSpeed(s.speed);
-    }
+    applySpeedToUI(s.speed);
 
     if (document.getElementById('gap-range')) {
         const gap = Number.isFinite(Number(s.chunkGap)) ? Number(s.chunkGap) : 0.1;
@@ -10515,6 +10695,16 @@ document.querySelectorAll('[data-type-group] > button').forEach(btn => {
 document.getElementById('reader-type-more')?.addEventListener('click', () => {
     closeReaderTypePanel();
     window.SettingsSheet?.open('display');
+});
+document.getElementById('settings-open-guide-btn')?.addEventListener('click', () => {
+    window.SettingsSheet?.close?.();
+    onboarding?.openGuide({ mode: 'manual', user: STATE.user });
+});
+document.getElementById('settings-open-tour-btn')?.addEventListener('click', () => {
+    window.SettingsSheet?.close?.();
+    requestAnimationFrame(() => {
+        onboarding?.startTour();
+    });
 });
 syncReaderTypePanel();
 

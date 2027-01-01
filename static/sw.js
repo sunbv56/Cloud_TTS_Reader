@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v42-viettiny-wasm';
+const CACHE_NAME = 'cloud-tts-v43-onboarding-tour';
 const ASSETS = [
     '/',
     '/static/index.html',
@@ -7,9 +7,11 @@ const ASSETS = [
     '/static/css/redesign-tokens-layout.css',
     '/static/css/redesign-player-reader.css',
     '/static/css/redesign-sheets-modals.css',
+    '/static/css/onboarding.css',
     '/static/css/mini-player.css',
     '/static/js/main.js',
     '/static/js/modules/i18n.js',
+    '/static/js/modules/onboarding.js',
     '/static/js/modules/ui-interactions.js',
     '/static/js/modules/console-player.js',
     '/static/js/modules/account-menu.js',
