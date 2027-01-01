@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v41-delete-progress';
+const CACHE_NAME = 'cloud-tts-v42-viettiny-wasm';
 const ASSETS = [
     '/',
     '/static/index.html',
@@ -15,6 +15,8 @@ const ASSETS = [
     '/static/js/modules/account-menu.js',
     '/static/js/modules/account-sessions.js',
     '/static/js/modules/layer-history.js',
+    '/static/js/modules/viettiny-engine.js',
+    '/static/js/modules/viettiny-worker.js',
     '/static/js/mini-player-widget.js',
     '/static/js/image-manager.js',
     '/static/icon.svg',
@@ -36,8 +38,8 @@ self.addEventListener('activate', (event) => {
         caches.keys()
             .then((keys) => Promise.all(
                 keys
-                    // The cover cache (cloud-tts-covers-*) is user data managed by app.js.
-                    .filter((key) => key !== CACHE_NAME && !key.startsWith('cloud-tts-covers-'))
+                    // Preserve user cover cache and VietTiny model weights across shell upgrades.
+                    .filter((key) => key !== CACHE_NAME && !key.startsWith('cloud-tts-covers-') && !key.startsWith('viettiny-models-'))
                     .map((key) => caches.delete(key))
             ))
             .then(() => self.clients.claim())
