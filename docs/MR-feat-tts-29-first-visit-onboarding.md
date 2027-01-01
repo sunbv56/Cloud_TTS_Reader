@@ -3,9 +3,10 @@
 ## Summary
 - Add a mandatory first-visit welcome & Google sign-in gate (`#onboarding-auth-modal`) shown whenever a visitor is signed out. Blocks bypass via scrim click, `Escape`, or browser Back, sets `inert` on the app shell while active, supports live VI/EN switching, and places the Google Sign-In CTA above the fold on mobile (`320×568` and up).
 - Add an interactive 4-step quick feature guide (`#onboarding-guide-modal`) covering: (1) Bookshelf & Import, (2) Player & Voices, (3) Reader & Pocket Mode, (4) Cloud Sync & Shortcuts. Auto-opens once with a personalized greeting after a user's first sign-in (`nova.onboarding.v1.seen.<uid>`), previewable before sign-in from the login gate, and re-openable anytime from Settings (`#settings-open-guide-btn`).
+- Add an interactive **Spotlight / Coachmark UI Tour** (`#onboarding-tour`) that highlights and explains real visible buttons on the app (`add`, `search`, `nav`, `player`, `settings`, `account`), adapts dynamically across desktop and mobile viewports, supports keyboard nav (`←`/`→`/`Escape`) and `Tab` focus trapping, and can be launched from the final step of the guide (`#onboarding-guide-tour-btn`) or from Settings (`#settings-open-tour-btn`).
 - Add `static/css/onboarding.css` strictly locked to existing NOVA CSS tokens (zero raw hex/rgb/hsl/oklch literals), wrapped in `@layer components`, verified across all 6 themes and viewports `320`–`1440px`.
-- Add 70 matching VI/EN keys in `static/js/modules/i18n.js`.
-- Bump service worker cache to `cloud-tts-v42-onboarding` and precache `onboarding.css` and `onboarding.js`.
+- Add 86 matching VI/EN keys in `static/js/modules/i18n.js` (70 onboarding + 16 spotlight tour).
+- Bump service worker cache to `cloud-tts-v43-onboarding-tour` and precache `onboarding.css` and `onboarding.js`.
 
 ## Files Changed
 - `static/index.html` — `#onboarding-auth-modal`, `#onboarding-guide-modal`, `#settings-guide` (`#settings-open-guide-btn`), stylesheet link

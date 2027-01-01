@@ -1069,10 +1069,16 @@
                 <h3 id="settings-guide-h" class="set-group__title" data-i18n="ob-settings-group">Hướng dẫn</h3>
                 <div class="set-row ob-settings-row">
                     <span class="set-row__label"><span data-i18n="ob-settings-label">Hướng dẫn nhanh</span><small data-i18n="ob-settings-desc">4 bước về kệ sách, trình phát, trang đọc và đồng bộ</small></span>
-                    <button id="settings-open-guide-btn" type="button" class="btn">
-                        <svg class="ic ic--sm" aria-hidden="true"><use href="#i-info"/></svg>
-                        <span data-i18n="onboarding-reopen-guide">Xem lại hướng dẫn sử dụng</span>
-                    </button>
+                    <div class="ob-settings-actions">
+                        <button id="settings-open-guide-btn" type="button" class="btn">
+                            <svg class="ic ic--sm" aria-hidden="true"><use href="#i-info"/></svg>
+                            <span data-i18n="onboarding-reopen-guide">Xem lại hướng dẫn sử dụng</span>
+                        </button>
+                        <button id="settings-open-tour-btn" type="button" class="btn">
+                            <svg class="ic ic--sm" aria-hidden="true"><use href="#i-focus"/></svg>
+                            <span data-i18n="onboarding-reopen-tour">Tour chỉ vị trí các nút</span>
+                        </button>
+                    </div>
                 </div>
             </section>
         </div>
@@ -1604,7 +1610,36 @@ Nội dung chương hai...</pre>
                 <div class="ob-guide-nav">
                     <button id="onboarding-guide-prev" type="button" class="btn" data-i18n="ob-guide-prev">Trước</button>
                     <button id="onboarding-guide-next" type="button" class="btn btn--primary" data-i18n="ob-guide-next">Tiếp theo</button>
+                    <button id="onboarding-guide-tour-btn" type="button" class="btn hidden">
+                        <svg class="ic ic--sm" aria-hidden="true"><use href="#i-focus"/></svg>
+                        <span data-i18n="ob-guide-start-tour">Chỉ từng nút</span>
+                    </button>
                     <button id="onboarding-guide-done" type="button" class="btn btn--primary hidden" data-i18n="ob-guide-done">Bắt đầu nghe</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="onboarding-tour" class="ob-tour hidden" role="dialog" aria-modal="true"
+         aria-labelledby="onboarding-tour-title" aria-describedby="onboarding-tour-desc">
+        <div id="onboarding-tour-scrim" class="ob-tour__scrim" aria-hidden="true"></div>
+        <div id="onboarding-tour-spotlight" class="ob-tour__spotlight" aria-hidden="true"></div>
+        <div id="onboarding-tour-card" class="ob-tour__card" role="document" data-placement="bottom">
+            <div class="ob-tour__head">
+                <span id="onboarding-tour-counter" class="ob-kicker mono" aria-live="polite">1 / 6</span>
+                <button id="onboarding-tour-close" type="button" class="icon-btn ob-tour__close" aria-label="Đóng" data-i18n-aria="close">
+                    <svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>
+                </button>
+            </div>
+            <h3 id="onboarding-tour-title" class="ob-tour__title"></h3>
+            <p id="onboarding-tour-desc" class="ob-tour__desc"></p>
+            <div id="onboarding-tour-dots" class="ob-tour__dots" aria-hidden="true"></div>
+            <div class="ob-tour__foot">
+                <button id="onboarding-tour-skip" type="button" class="btn ob-btn-ghost" data-i18n="ob-tour-skip">Bỏ qua</button>
+                <div class="ob-tour__nav">
+                    <button id="onboarding-tour-prev" type="button" class="btn" data-i18n="ob-guide-prev">Trước</button>
+                    <button id="onboarding-tour-next" type="button" class="btn btn--primary" data-i18n="ob-guide-next">Tiếp theo</button>
+                    <button id="onboarding-tour-done" type="button" class="btn btn--primary hidden" data-i18n="ob-tour-done">Hoàn tất</button>
                 </div>
             </div>
         </div>

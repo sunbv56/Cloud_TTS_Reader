@@ -10316,6 +10316,12 @@ document.getElementById('settings-open-guide-btn')?.addEventListener('click', ()
     window.SettingsSheet?.close?.();
     onboarding?.openGuide({ mode: 'manual', user: STATE.user });
 });
+document.getElementById('settings-open-tour-btn')?.addEventListener('click', () => {
+    window.SettingsSheet?.close?.();
+    requestAnimationFrame(() => {
+        onboarding?.startTour();
+    });
+});
 syncReaderTypePanel();
 
 async function loadAvailableVoices() {

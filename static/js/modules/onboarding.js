@@ -6,6 +6,14 @@ import { openLayer, closeLayer } from './layer-history.js';
 
 export const GUIDE_SEEN_PREFIX = 'nova.onboarding.v1.seen.';
 const TOTAL_STEPS = 4;
+const TOUR_STOPS = [
+    { id: 'add', selectors: ['#discovery-add-btn', '#upload-book-btn', '#shelf-empty-add'], titleKey: 'ob-tour-add-title', descKey: 'ob-tour-add-desc' },
+    { id: 'search', selectors: ['#discovery-search', '#header-search-btn'], titleKey: 'ob-tour-search-title', descKey: 'ob-tour-search-desc' },
+    { id: 'nav', selectors: ['#mobile-menu-btn', '#sidebar-tabs', '#reader-toc-toggle-btn'], titleKey: 'ob-tour-nav-title', descKey: 'ob-tour-nav-desc' },
+    { id: 'player', selectors: ['#media-player', '#play-btn'], titleKey: 'ob-tour-player-title', descKey: 'ob-tour-player-desc' },
+    { id: 'settings', selectors: ['#settings-btn', '#reader-settings-btn'], titleKey: 'ob-tour-settings-title', descKey: 'ob-tour-settings-desc' },
+    { id: 'account', selectors: ['#auth-btn'], titleKey: 'ob-tour-account-title', descKey: 'ob-tour-account-desc' },
+];
 const POPUP_DISMISSED = new Set([
     'auth/popup-closed-by-user',
     'auth/cancelled-popup-request',
@@ -77,6 +85,33 @@ function isEditableTarget(target) {
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
 }
 
+function findVisibleTarget(selectors) {
+    if (!Array.isArray(selectors)) return null;
+    for (const sel of selectors) {
+        const el = document.querySelector(sel);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 8 || rect.height < 8) continue;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || !(parseFloat(style.opacity) > 0)) {
+            continue;
+        }
+        return el;
+    }
+    return null;
+}
+
+function resolveTourStops() {
+    const resolved = [];
+    for (const stop of TOUR_STOPS) {
+        const targetEl = findVisibleTarget(stop.selectors);
+        if (targetEl) {
+            resolved.push({ stop, targetEl });
+        }
+    }
+    return resolved;
+}
+
 export function createOnboardingController({ sessions, onError, getLang, setLang } = {}) {
     const authModal = document.getElementById('onboarding-auth-modal');
     const guideModal = document.getElementById('onboarding-guide-modal');
@@ -96,7 +131,22 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     const guideSkipBtn = document.getElementById('onboarding-guide-skip');
     const guidePrevBtn = document.getElementById('onboarding-guide-prev');
     const guideNextBtn = document.getElementById('onboarding-guide-next');
+    const guideTourBtn = document.getElementById('onboarding-guide-tour-btn');
     const guideDoneBtn = document.getElementById('onboarding-guide-done');
+
+    const tourModal = document.getElementById('onboarding-tour');
+    const tourScrim = document.getElementById('onboarding-tour-scrim');
+    const tourSpotlight = document.getElementById('onboarding-tour-spotlight');
+    const tourCard = document.getElementById('onboarding-tour-card');
+    const tourCounter = document.getElementById('onboarding-tour-counter');
+    const tourCloseBtn = document.getElementById('onboarding-tour-close');
+    const tourTitle = document.getElementById('onboarding-tour-title');
+    const tourDesc = document.getElementById('onboarding-tour-desc');
+    const tourDots = document.getElementById('onboarding-tour-dots');
+    const tourSkipBtn = document.getElementById('onboarding-tour-skip');
+    const tourPrevBtn = document.getElementById('onboarding-tour-prev');
+    const tourNextBtn = document.getElementById('onboarding-tour-next');
+    const tourDoneBtn = document.getElementById('onboarding-tour-done');
 
     let currentUser = null;
     let greetingUser = null;
@@ -106,6 +156,16 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     let stepIndex = 0;
     let signingIn = false;
     let previousFocus = null;
+
+    let tourOpen = false;
+    let tourIndex = 0;
+    let tourStops = [];
+    let tourPreviousFocus = null;
+    let tourRestoresAuthGate = false;
+    let tourRepositionRaf = 0;
+    let tourSettleRaf = 0;
+    let tourSettleTimer = 0;
+    let tourListenersAttached = false;
 
     function resolveLang() {
         const lang = typeof getLang === 'function' ? getLang() : 'en';
@@ -132,7 +192,7 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     }
 
     function syncShellInert() {
-        setShellInert(authGateOpen || guideOpen);
+        setShellInert((authGateOpen && !tourRestoresAuthGate) || guideOpen);
     }
 
     function setAuthError(message) {
@@ -175,6 +235,10 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
                 ? t('ob-guide-done-preview')
                 : t('ob-guide-done');
         }
+
+        if (tourOpen) {
+            renderTourStep();
+        }
     }
 
     function goToStep(nextIndex) {
@@ -213,6 +277,260 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
         const isLast = stepIndex === TOTAL_STEPS - 1;
         guideNextBtn?.classList.toggle('hidden', isLast);
         guideDoneBtn?.classList.toggle('hidden', !isLast);
+        guideTourBtn?.classList.toggle('hidden', !(isLast && guideMode !== 'preview'));
+    }
+
+    function clearTourTimers() {
+        if (tourRepositionRaf) {
+            cancelAnimationFrame(tourRepositionRaf);
+            tourRepositionRaf = 0;
+        }
+        if (tourSettleRaf) {
+            cancelAnimationFrame(tourSettleRaf);
+            tourSettleRaf = 0;
+        }
+        if (tourSettleTimer) {
+            clearTimeout(tourSettleTimer);
+            tourSettleTimer = 0;
+        }
+    }
+
+    function positionTour(targetEl) {
+        if (!targetEl || !tourSpotlight || !tourCard) return;
+        const rect = targetEl.getBoundingClientRect();
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const pad = 6;
+
+        const spotLeft = Math.max(2, rect.left - pad);
+        const spotTop = Math.max(2, rect.top - pad);
+        const spotRight = Math.min(vw - 2, rect.right + pad);
+        const spotBottom = Math.min(vh - 2, rect.bottom + pad);
+        const spotW = Math.max(0, spotRight - spotLeft);
+        const spotH = Math.max(0, spotBottom - spotTop);
+
+        tourSpotlight.style.top = `${Math.round(spotTop)}px`;
+        tourSpotlight.style.left = `${Math.round(spotLeft)}px`;
+        tourSpotlight.style.width = `${Math.round(spotW)}px`;
+        tourSpotlight.style.height = `${Math.round(spotH)}px`;
+
+        const cardRect = tourCard.getBoundingClientRect();
+        const cardW = cardRect.width || 320;
+        const cardH = cardRect.height || 200;
+        const gap = 14;
+        const margin = 12;
+
+        let top;
+        let placement;
+        if (vh - rect.bottom - gap >= cardH + margin) {
+            top = rect.bottom + gap;
+            placement = 'bottom';
+        } else if (rect.top - gap >= cardH + margin) {
+            top = rect.top - gap - cardH;
+            placement = 'top';
+        } else {
+            top = Math.max(margin, Math.min(Math.max(margin, vh - cardH - margin), (vh - cardH) / 2));
+            placement = 'center';
+        }
+
+        const centeredLeft = rect.left + rect.width / 2 - cardW / 2;
+        const left = Math.max(margin, Math.min(Math.max(margin, vw - cardW - margin), centeredLeft));
+
+        tourCard.dataset.placement = placement;
+        tourCard.style.top = `${Math.round(top)}px`;
+        tourCard.style.left = `${Math.round(left)}px`;
+    }
+
+    function handleTourViewportChange() {
+        if (!tourOpen || tourRepositionRaf) return;
+        tourRepositionRaf = requestAnimationFrame(() => {
+            tourRepositionRaf = 0;
+            if (!tourOpen) return;
+            const entry = tourStops[tourIndex];
+            if (entry?.targetEl?.isConnected) {
+                positionTour(entry.targetEl);
+            }
+        });
+    }
+
+    function attachTourListeners() {
+        if (tourListenersAttached) return;
+        window.addEventListener('resize', handleTourViewportChange, { passive: true });
+        window.addEventListener('scroll', handleTourViewportChange, { passive: true, capture: true });
+        tourListenersAttached = true;
+    }
+
+    function detachTourListeners() {
+        if (!tourListenersAttached) return;
+        window.removeEventListener('resize', handleTourViewportChange);
+        window.removeEventListener('scroll', handleTourViewportChange, true);
+        tourListenersAttached = false;
+    }
+
+    function renderTourStep() {
+        if (!tourStops.length) return;
+        tourIndex = Math.max(0, Math.min(tourStops.length - 1, tourIndex));
+        const current = tourStops[tourIndex];
+        if (!current) return;
+        const { stop, targetEl } = current;
+
+        if (tourCounter) {
+            tourCounter.textContent = `${tourIndex + 1} / ${tourStops.length}`;
+        }
+        if (tourTitle) {
+            tourTitle.textContent = t(stop.titleKey);
+        }
+        if (tourDesc) {
+            tourDesc.textContent = t(stop.descKey);
+        }
+
+        if (tourDots) {
+            tourDots.textContent = '';
+            tourStops.forEach((_, idx) => {
+                const dot = document.createElement('span');
+                dot.className = 'ob-tour__dot';
+                if (idx === tourIndex) dot.classList.add('is-active');
+                else if (idx < tourIndex) dot.classList.add('is-done');
+                tourDots.appendChild(dot);
+            });
+        }
+
+        if (tourPrevBtn) {
+            tourPrevBtn.disabled = tourIndex === 0;
+        }
+
+        const isLast = tourIndex === tourStops.length - 1;
+        tourNextBtn?.classList.toggle('hidden', isLast);
+        tourDoneBtn?.classList.toggle('hidden', !isLast);
+
+        const reducedMotion = typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        try {
+            targetEl.scrollIntoView({
+                behavior: reducedMotion ? 'auto' : 'smooth',
+                block: 'nearest',
+                inline: 'nearest'
+            });
+        } catch (_) {
+            targetEl.scrollIntoView();
+        }
+
+        positionTour(targetEl);
+        if (tourSettleRaf) {
+            cancelAnimationFrame(tourSettleRaf);
+            tourSettleRaf = 0;
+        }
+        if (tourSettleTimer) {
+            clearTimeout(tourSettleTimer);
+            tourSettleTimer = 0;
+        }
+        tourSettleRaf = requestAnimationFrame(() => {
+            tourSettleRaf = 0;
+            if (tourOpen && tourStops[tourIndex]?.targetEl === targetEl) {
+                positionTour(targetEl);
+            }
+        });
+        tourSettleTimer = window.setTimeout(() => {
+            tourSettleTimer = 0;
+            if (tourOpen && tourStops[tourIndex]?.targetEl === targetEl) {
+                positionTour(targetEl);
+            }
+        }, 220);
+    }
+
+    function stepTour(delta) {
+        if (!tourOpen || !tourStops.length) return;
+        const next = Math.max(0, Math.min(tourStops.length - 1, tourIndex + delta));
+        if (next === tourIndex) return;
+        tourIndex = next;
+        renderTourStep();
+        if (tourIndex === tourStops.length - 1 && document.activeElement === tourNextBtn) {
+            tourDoneBtn?.focus({ preventScroll: true });
+        } else if (tourIndex === 0 && document.activeElement === tourPrevBtn) {
+            (tourStops.length <= 1 ? tourDoneBtn : tourNextBtn)?.focus({ preventScroll: true });
+        }
+    }
+
+    function startTour({ previewBackdrop = false } = {}) {
+        if (!tourModal) return false;
+        if (tourOpen) {
+            tourIndex = 0;
+            renderTourStep();
+            return true;
+        }
+
+        tourPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+        if (guideOpen) {
+            closeGuide({ markSeen: guideMode === 'welcome', restoreFocus: false });
+        }
+
+        let hidAuthGate = false;
+        if (authGateOpen && previewBackdrop) {
+            tourRestoresAuthGate = true;
+            hidAuthGate = true;
+            authModal?.classList.add('hidden');
+            syncShellInert();
+        }
+
+        const resolved = resolveTourStops();
+        if (resolved.length === 0) {
+            if (hidAuthGate) {
+                tourRestoresAuthGate = false;
+                if (!currentUser) {
+                    authModal?.classList.remove('hidden');
+                    syncShellInert();
+                }
+            }
+            return false;
+        }
+
+        tourStops = resolved;
+        tourOpen = true;
+        tourIndex = 0;
+        document.body.dataset.tourOpen = 'true';
+        tourModal.classList.remove('hidden');
+        syncShellInert();
+        openLayer('onboarding-tour', () => {
+            closeTour();
+        });
+        attachTourListeners();
+        renderTourStep();
+
+        requestAnimationFrame(() => {
+            if (!tourOpen) return;
+            const focusTarget = tourStops.length <= 1 ? tourDoneBtn : tourNextBtn;
+            focusTarget?.focus({ preventScroll: true });
+        });
+
+        return true;
+    }
+
+    function closeTour({ restoreFocus = true } = {}) {
+        if (!tourOpen) return;
+        const restoreTarget = tourPreviousFocus;
+        const shouldRestoreAuthGate = tourRestoresAuthGate;
+        tourPreviousFocus = null;
+        tourRestoresAuthGate = false;
+        tourOpen = false;
+        tourModal?.classList.add('hidden');
+        delete document.body.dataset.tourOpen;
+        detachTourListeners();
+        clearTourTimers();
+        closeLayer('onboarding-tour');
+
+        if (shouldRestoreAuthGate) {
+            if (!currentUser) {
+                authModal?.classList.remove('hidden');
+            }
+            syncShellInert();
+            return;
+        }
+
+        syncShellInert();
+        if (restoreFocus && restoreTarget?.isConnected) {
+            restoreTarget.focus({ preventScroll: true });
+        }
     }
 
     function openAuthGate() {
@@ -265,7 +583,7 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
         });
     }
 
-    function closeGuide({ markSeen = true } = {}) {
+    function closeGuide({ markSeen = true, restoreFocus = true } = {}) {
         if (!guideOpen) return;
         const closedMode = guideMode;
         const restoreTarget = previousFocus;
@@ -280,6 +598,8 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
         }
 
         syncShellInert();
+
+        if (!restoreFocus) return;
 
         if (closedMode === 'preview' && !currentUser && authGateOpen) {
             (previewGuideBtn || googleBtn)?.focus({ preventScroll: true });
@@ -359,8 +679,11 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
         return {
             authGateOpen,
             guideOpen,
+            tourOpen,
             guideMode,
             stepIndex,
+            tourIndex,
+            tourTotal: tourStops.length,
             hasUser: !!currentUser
         };
     }
@@ -388,6 +711,16 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     guideSkipBtn?.addEventListener('click', () => closeGuide());
     guidePrevBtn?.addEventListener('click', () => goToStep(stepIndex - 1));
     guideNextBtn?.addEventListener('click', () => goToStep(stepIndex + 1));
+    guideTourBtn?.addEventListener('click', () => {
+        startTour();
+    });
+
+    tourScrim?.addEventListener('click', () => closeTour());
+    tourCloseBtn?.addEventListener('click', () => closeTour());
+    tourSkipBtn?.addEventListener('click', () => closeTour());
+    tourDoneBtn?.addEventListener('click', () => closeTour());
+    tourPrevBtn?.addEventListener('click', () => stepTour(-1));
+    tourNextBtn?.addEventListener('click', () => stepTour(1));
 
     guideDoneBtn?.addEventListener('click', () => {
         if (guideMode === 'preview' && !currentUser) {
@@ -405,6 +738,25 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     });
 
     document.addEventListener('keydown', (event) => {
+        if (tourOpen) {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeTour();
+                return;
+            }
+            if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !isEditableTarget(event.target)) {
+                event.preventDefault();
+                event.stopPropagation();
+                stepTour(event.key === 'ArrowRight' ? 1 : -1);
+                return;
+            }
+            if (event.key === 'Tab') {
+                trapFocus(tourCard, event);
+            }
+            return;
+        }
+
         if (guideOpen) {
             if (event.key === 'Escape') {
                 event.preventDefault();
@@ -442,6 +794,8 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     if (typeof window !== 'undefined') {
         window.__novaOnboarding = {
             openGuide: (opts) => openGuide(opts),
+            startTour: (opts) => startTour(opts),
+            closeTour: (opts) => closeTour(opts),
             getState
         };
     }
@@ -450,6 +804,8 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
         onAuthSettled,
         openGuide,
         closeGuide,
+        startTour,
+        closeTour,
         syncLanguage,
         getState
     };
