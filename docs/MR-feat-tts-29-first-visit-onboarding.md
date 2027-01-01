@@ -6,15 +6,18 @@
 - Add an interactive **Spotlight / Coachmark UI Tour** (`#onboarding-tour`) that highlights and explains real visible buttons on the app (`add`, `search`, `nav`, `player`, `settings`, `account`), adapts dynamically across desktop and mobile viewports, supports keyboard nav (`←`/`→`/`Escape`) and `Tab` focus trapping, and can be launched from the final step of the guide (`#onboarding-guide-tour-btn`) or from Settings (`#settings-open-tour-btn`).
 - Add `static/css/onboarding.css` strictly locked to existing NOVA CSS tokens (zero raw hex/rgb/hsl/oklch literals), wrapped in `@layer components`, verified across all 6 themes and viewports `320`–`1440px`.
 - Add 86 matching VI/EN keys in `static/js/modules/i18n.js` (70 onboarding + 16 spotlight tour).
-- Bump service worker cache to `cloud-tts-v43-onboarding-tour` and precache `onboarding.css` and `onboarding.js`.
+- Bump service worker cache to `cloud-tts-v43-onboarding-tour` and precache `onboarding.css` and `onboarding.js` (alongside VietTiny WASM assets from merged #61).
+- Integrate PR #49 (`feat/tts-20-speed-per-account`): save reading speed per Google account (`/api/users/{userId}/settings`, `nova:speed-sync` event) and split long Bambu lines into progressive streaming pieces.
 
 ## Files Changed
-- `static/index.html` — `#onboarding-auth-modal`, `#onboarding-guide-modal`, `#settings-guide` (`#settings-open-guide-btn`), stylesheet link
-- `static/css/onboarding.css` — token-locked responsive modal styles & mobile CTA reorder
-- `static/js/modules/onboarding.js` — auth gate, focus trap, history-layer guard, guide stepper, language sync
-- `static/js/modules/i18n.js` — 70 VI/EN onboarding keys
-- `static/app.js` — Firebase auth settlement wiring, Settings reopen trigger, language sync
-- `static/sw.js` — cache bump `cloud-tts-v42-onboarding` + precache entries
+- `static/index.html` — `#onboarding-auth-modal`, `#onboarding-guide-modal`, `#onboarding-tour`, `#settings-guide` (`#settings-open-guide-btn`, `#settings-open-tour-btn`), stylesheet link
+- `static/css/onboarding.css` — token-locked responsive modal & spotlight tour styles
+- `static/js/modules/onboarding.js` — auth gate, focus trap, history-layer guard, guide stepper, spotlight tour, language sync
+- `static/js/modules/i18n.js` — 86 VI/EN onboarding + tour keys
+- `static/app.js` — Firebase auth settlement wiring, Settings reopen triggers, language sync, per-account reading speed sync
+- `static/js/modules/console-player.js` — sync speed chip with `nova:speed-sync`
+- `static/sw.js` — cache bump `cloud-tts-v43-onboarding-tour` + merged precache entries
+- `app/routers/user_settings.py`, `app/server.py`, `app/services/bambu_provider.py` — per-account speed API & Bambu progressive line splitting (from PR #49)
 
 ## Verification
 - `node tests/check_js_syntax.js`: 13/13 passed
