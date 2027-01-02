@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v43-onboarding-tour';
+const CACHE_NAME = 'cloud-tts-v44-account-onboarding-sync';
 const ASSETS = [
     '/',
     '/static/index.html',

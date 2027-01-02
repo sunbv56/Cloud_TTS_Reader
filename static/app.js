@@ -342,11 +342,15 @@ async function loadAccountSpeed(uid) {
         });
         if (!res.ok) return;
         const data = await res.json();
-        if (
-            STATE.user?.uid !== uid ||
-            seq !== ACCOUNT_SPEED_STATE.seq ||
-            editSeqAtStart !== ACCOUNT_SPEED_STATE.editSeq
-        ) {
+        if (STATE.user?.uid !== uid || seq !== ACCOUNT_SPEED_STATE.seq) {
+            return;
+        }
+        onboarding?.onAccountOnboardingStatus({
+            uid,
+            onboardingCompleted: data?.onboarding_completed,
+            user: STATE.user
+        });
+        if (editSeqAtStart !== ACCOUNT_SPEED_STATE.editSeq) {
             return;
         }
         const serverSpeed = data?.exists ? normalizeReadingSpeed(data.speed) : null;
@@ -361,6 +365,25 @@ async function loadAccountSpeed(uid) {
         if (typeof applyPlaybackRate === 'function') applyPlaybackRate();
     } catch (err) {
         console.warn('[Settings] Failed to load account speed:', err.message);
+    }
+}
+
+async function saveAccountOnboardingCompleted(uid) {
+    if (!uid || STATE.user?.uid !== uid) return false;
+    try {
+        const res = await authFetch(`/api/users/${encodeURIComponent(uid)}/settings`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ onboarding_completed: true }),
+        });
+        if (!res.ok) {
+            console.warn('[Onboarding] Failed to save onboarding state:', res.status);
+            return false;
+        }
+        return true;
+    } catch (err) {
+        console.warn('[Onboarding] Save error:', err.message);
+        return false;
     }
 }
 
@@ -667,6 +690,9 @@ async function startFirebase() {
                     applyLanguage(lang);
                     window.SettingsSheet?.syncLang?.(lang);
                     onboarding?.syncLanguage();
+                },
+                onCompleteOnboarding: (uid) => {
+                    void saveAccountOnboardingCompleted(uid);
                 }
             });
             await accountSessions.start();
