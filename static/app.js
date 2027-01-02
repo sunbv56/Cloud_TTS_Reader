@@ -196,6 +196,10 @@ const DEFAULT_SETTINGS = JSON.parse(JSON.stringify(STATE.settings));
 // mọi truyện. Tốc độ đọc (speed) lưu riêng theo từng tài khoản Google trên server.
 const LOCAL_SETTINGS_KEY = 'reader-settings-v1';
 const ACCOUNT_SPEED_CACHE_PREFIX = 'reader-speed-v1:';
+const ACCOUNT_STORE_KEY = 'tts.accounts.v1';
+const LIBRARY_CACHE_PREFIX = 'tts.library.v1.';
+const LIBRARY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const LIBRARY_CACHE_MAX_ENTRIES = 200;
 const MIN_READING_SPEED = 0.5;
 const MAX_READING_SPEED = 5.0;
 
@@ -245,6 +249,113 @@ function writeCachedAccountSpeed(uid, speed) {
     try {
         localStorage.setItem(accountSpeedCacheKey(uid), String(normalized));
     } catch (_) { /* private mode */ }
+}
+
+function libraryCacheKey(uid) {
+    return `${LIBRARY_CACHE_PREFIX}${uid}`;
+}
+
+function readActiveAccountUidFromStore() {
+    try {
+        const raw = JSON.parse(localStorage.getItem(ACCOUNT_STORE_KEY));
+        const list = Array.isArray(raw?.list) ? raw.list : [];
+        const active = list.find(a => a && typeof a.uid === 'string' && a.uid === raw?.active) || list.find(a => a && typeof a.uid === 'string');
+        return active ? active.uid : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+function readCachedLibrary(uid) {
+    if (!uid || typeof uid !== 'string') return null;
+    try {
+        const raw = JSON.parse(localStorage.getItem(libraryCacheKey(uid)));
+        if (!raw || typeof raw !== 'object' || !Array.isArray(raw.entries)) return null;
+        if (typeof raw.savedAt !== 'number' || Date.now() - raw.savedAt > LIBRARY_CACHE_TTL_MS) {
+            localStorage.removeItem(libraryCacheKey(uid));
+            return null;
+        }
+        const entries = [];
+        for (const item of raw.entries.slice(0, LIBRARY_CACHE_MAX_ENTRIES)) {
+            if (!item || typeof item.id !== 'string' || !item.id) continue;
+            const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : '';
+            const filename = typeof item.filename === 'string' && item.filename.trim() ? item.filename.trim() : '';
+            if (!filename) continue;
+            const data = {
+                title: title || filename,
+                filename,
+                has_images: item.has_images === true,
+                images_rev: typeof item.images_rev === 'string' ? item.images_rev : null,
+            };
+            if (typeof item.last_listened_at === 'number' && Number.isFinite(item.last_listened_at) && item.last_listened_at > 0) {
+                data.last_listened_at = item.last_listened_at;
+            }
+            if (typeof item.last_read_chunk === 'number' && Number.isFinite(item.last_read_chunk) && item.last_read_chunk >= 0) {
+                data.last_read_chunk = item.last_read_chunk;
+            }
+            if (typeof item.total_chunks === 'number' && Number.isFinite(item.total_chunks) && item.total_chunks > 0) {
+                data.total_chunks = item.total_chunks;
+            }
+            if (!hasBookProgressIdentity(data)) continue;
+            entries.push(createLibraryEntry(item.id, data));
+        }
+        return entries;
+    } catch (_) {
+        return null;
+    }
+}
+
+function writeCachedLibrary(uid, entries) {
+    if (!uid || typeof uid !== 'string' || !Array.isArray(entries)) return;
+    try {
+        const minimal = entries.slice(0, LIBRARY_CACHE_MAX_ENTRIES).map(entry => {
+            const d = entry?.data || {};
+            const item = {
+                id: String(entry.id),
+                title: typeof d.title === 'string' ? d.title.trim() : String(entry.title || ''),
+                filename: typeof d.filename === 'string' ? d.filename : '',
+                has_images: entry.hasImages === true,
+                images_rev: typeof entry.imagesRev === 'string' ? entry.imagesRev : null,
+            };
+            if (typeof entry.lastListenedAt === 'number' && Number.isFinite(entry.lastListenedAt) && entry.lastListenedAt > 0) {
+                item.last_listened_at = entry.lastListenedAt;
+            }
+            const lastRead = Number(d.last_read_chunk);
+            if (d.last_read_chunk !== undefined && d.last_read_chunk !== null && d.last_read_chunk !== '' && Number.isFinite(lastRead) && lastRead >= 0) {
+                item.last_read_chunk = lastRead;
+            }
+            const totalChunks = Number(d.total_chunks);
+            if (Number.isFinite(totalChunks) && totalChunks > 0) {
+                item.total_chunks = totalChunks;
+            }
+            return item;
+        });
+        localStorage.setItem(libraryCacheKey(uid), JSON.stringify({
+            savedAt: Date.now(),
+            entries: minimal,
+        }));
+    } catch (_) { /* quota / private mode */ }
+}
+
+function purgeAccountLocalCaches(uid) {
+    if (!uid || typeof uid !== 'string') return;
+    try {
+        localStorage.removeItem(libraryCacheKey(uid));
+        localStorage.removeItem(accountSpeedCacheKey(uid));
+    } catch (_) { /* private mode */ }
+}
+
+function hydrateOptimisticLibrary() {
+    if (STATE.user || discoveryLibrary.length) return;
+    const uid = readActiveAccountUidFromStore();
+    if (!uid) return;
+    const cached = readCachedLibrary(uid);
+    if (!cached || !cached.length) return;
+    discoveryLibrary = cached;
+    libraryView.status = 'ready';
+    libraryView.optimisticUid = uid;
+    libraryView.renderedUid = null;
+    renderLibraryViews();
 }
 
 function applySpeedToUI(speed) {
@@ -657,10 +768,22 @@ const STATS_MANAGER = {
 };
 
 // --- Firebase Initialization ---
+function getInlineFirebaseConfig() {
+    const cfg = window.__FIREBASE_CONFIG__;
+    if (cfg && typeof cfg === 'object' && typeof cfg.apiKey === 'string' && cfg.apiKey.trim()) {
+        return cfg;
+    }
+    return null;
+}
+
 async function startFirebase() {
+    queueMicrotask(hydrateOptimisticLibrary);
     try {
-        const response = await fetchWithTimeout('/api/firebase-config', {}, { timeoutMs: 10_000, retries: 2 });
-        const firebaseConfig = await response.json();
+        let firebaseConfig = getInlineFirebaseConfig();
+        if (!firebaseConfig) {
+            const response = await fetchWithTimeout('/api/firebase-config', {}, { timeoutMs: 10_000, retries: 2 });
+            firebaseConfig = await response.json();
+        }
 
         if (!firebaseConfig.apiKey) {
             console.error("Firebase Configuration is missing! Check your environment variables.");
@@ -672,7 +795,8 @@ async function startFirebase() {
             accountSessions = new AccountSessions(firebaseConfig, {
                 onSession: handleAccountSession,
                 beforeLeave: () => leaveAccount({ save: true }),
-                onAccountsChange: () => accountMenu?.render()
+                onAccountsChange: () => accountMenu?.render(),
+                onForgetAccount: (uid) => purgeAccountLocalCaches(uid),
             });
             accountMenu = createAccountMenu({
                 sessions: accountSessions,
@@ -719,6 +843,10 @@ function attachFirestore(firebaseApp) {
 
 async function handleAccountSession(session) {
     if (!session) {
+        const rejectedUid = libraryView.optimisticUid;
+        libraryView.optimisticUid = null;
+        libraryView.renderedUid = null;
+        if (rejectedUid) purgeAccountLocalCaches(rejectedUid);
         await leaveAccount({ save: false });
         accountMenu?.render();
         renderSignedOutLibrary();
@@ -726,16 +854,34 @@ async function handleAccountSession(session) {
         return;
     }
 
+    const uid = session.user.uid;
     app = session.app;
     auth = session.auth;
     db = attachFirestore(app);
     STATE.user = session.user;
     accountMenu?.render();
     onboarding?.onAuthSettled(session.user);
+
+    if (libraryView.optimisticUid !== uid) {
+        const cached = readCachedLibrary(uid);
+        if (cached && cached.length) {
+            discoveryLibrary = cached;
+            libraryView.status = 'ready';
+            libraryView.renderedUid = uid;
+            renderLibraryViews();
+        } else {
+            discoveryLibrary = [];
+            libraryView.renderedUid = null;
+        }
+    } else {
+        libraryView.renderedUid = uid;
+    }
+    libraryView.optimisticUid = null;
+
     void syncBookSearch();
 
     void STATS_MANAGER.load();
-    void loadAccountSpeed(session.user.uid);
+    void loadAccountSpeed(uid);
     await refreshLibrary();
     initWebSocket();
     APP_STATUS.set(tr('status-ready', 'Ready'));
@@ -805,6 +951,8 @@ async function leaveAccount({ save }) {
     // Never show the previous account's shelf while the next one loads.
     libraryView.refreshSeq += 1;
     libraryView.status = 'idle';
+    libraryView.optimisticUid = null;
+    libraryView.renderedUid = null;
     libraryView.syncedAt = 0;
     libraryView.expanded = { sidebar: null, shelf: null };
     renderLibraryViews();
@@ -815,6 +963,8 @@ async function leaveAccount({ save }) {
 function renderSignedOutLibrary() {
     libraryView.refreshSeq += 1;
     libraryView.status = 'signed-out';
+    libraryView.optimisticUid = null;
+    libraryView.renderedUid = null;
     libraryView.expanded = { sidebar: null, shelf: null };
     discoveryLibrary = [];
     STATE.libraryTocCache.clear();
@@ -1387,7 +1537,9 @@ const libraryView = {
     refreshSeq: 0,
     orderFrozen: false,
     manualSync: false,
-    syncedAt: 0
+    syncedAt: 0,
+    optimisticUid: null,
+    renderedUid: null
 };
 
 function byRecency(a, b) {
@@ -1650,7 +1802,7 @@ function attachCover(element, bookId, hasImages) {
 }
 
 function requestCover(bookId) {
-    if (!bookId || STATE.coverResolved.has(bookId)) return Promise.resolve(STATE.coverResolved.get(bookId));
+    if (!STATE.user || !bookId || STATE.coverResolved.has(bookId)) return Promise.resolve(STATE.coverResolved.get(bookId));
     if (coverPending.has(bookId)) return coverPending.get(bookId);
     // Start the manifest lookup now so every cover that comes into view
     // together shares one /covers request; the queue only caps image downloads.
@@ -5296,7 +5448,10 @@ async function refreshLibrary() {
     }
     const libraryUid = STATE.user.uid;
     const refreshId = ++libraryView.refreshSeq;
-    libraryView.status = 'loading';
+    const hasWarmShelf = discoveryLibrary.length > 0 && (libraryView.renderedUid === libraryUid || libraryView.optimisticUid === libraryUid);
+    if (!hasWarmShelf) {
+        libraryView.status = 'loading';
+    }
     document.getElementById('book-list')?.setAttribute('aria-busy', 'true');
     document.getElementById('discovery-grid')?.setAttribute('aria-busy', 'true');
     applyLibraryFilters();
@@ -5343,7 +5498,10 @@ async function refreshLibrary() {
 
         discoveryLibrary = entries;
         libraryView.status = 'ready';
+        libraryView.renderedUid = libraryUid;
+        libraryView.optimisticUid = null;
         libraryView.syncedAt = Date.now();
+        writeCachedLibrary(libraryUid, entries);
         // Covers are re-derived from the cached manifests/URLs, so a cover
         // change made in the image manager shows up after this refresh.
         coverPrevious = new Map(STATE.coverResolved);
@@ -5358,7 +5516,12 @@ async function refreshLibrary() {
     } catch (err) {
         if (STATE.user?.uid !== libraryUid || refreshId !== libraryView.refreshSeq) return;
         console.error("Library Refresh Error:", err);
-        libraryView.status = 'error';
+        if (hasWarmShelf) {
+            libraryView.status = 'ready';
+            window.APP_STATUS?.toast?.(tr('library-sync-offline', 'Chưa đồng bộ được thư viện mới, đang hiển thị bản đã lưu.'), 'warning');
+        } else {
+            libraryView.status = 'error';
+        }
         renderLibraryViews();
     }
 }
@@ -5907,6 +6070,10 @@ document.getElementById('cancel-merge-btn')?.addEventListener('click', closeMerg
 document.getElementById('confirm-merge-btn')?.addEventListener('click', confirmMergeChapters);
 
 async function loadBookFromStorage(bookId, bookData, { autoPlay = true } = {}) {
+    if (!STATE.user) {
+        window.APP_STATUS?.toast?.(tr('status-signing-in', 'Đang xác thực tài khoản, vui lòng chờ giây lát…'), 'info');
+        return false;
+    }
     STATE.loadController?.abort();
     const loadController = new AbortController();
     STATE.loadController = loadController;

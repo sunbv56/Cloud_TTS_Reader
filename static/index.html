@@ -65,6 +65,17 @@
          Other reading fonts load on demand when the reader picks them. -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin>
+    <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin>
+    <link rel="modulepreload" href="/static/app.js">
+    <link rel="modulepreload" href="/static/js/modules/account-sessions.js">
+    <link rel="modulepreload" href="/static/js/modules/account-menu.js">
+    <link rel="modulepreload" href="/static/js/modules/onboarding.js">
+    <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js" crossorigin>
+    <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js" crossorigin>
+    <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js" crossorigin>
+    <script>window.__FIREBASE_CONFIG__=__FIREBASE_CONFIG_JSON__;</script>
     <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
     <!-- Mini player widget (Document PiP); colours come from the console tokens -->
     <link rel="stylesheet" href="/static/css/mini-player.css?v=16">
@@ -178,6 +189,61 @@
             <div id="account-menu" class="acct-menu" role="menu" aria-label="Account" data-i18n-aria="account" hidden></div>
         </div>
     </header>
+    <script>
+        (function () {
+            try {
+                var raw = JSON.parse(localStorage.getItem('tts.accounts.v1'));
+                var list = Array.isArray(raw && raw.list) ? raw.list : [];
+                var profile = list.find(function (a) { return a && a.uid === raw.active; }) || list[0];
+                var btn = document.getElementById('auth-btn');
+                if (!profile || typeof profile.uid !== 'string' || !btn) return;
+                var label = (typeof profile.name === 'string' && profile.name.trim()) || (typeof profile.email === 'string' && profile.email.trim()) || '';
+                var letter = label.charAt(0).toUpperCase();
+                var initial = document.createElement('span');
+                initial.className = 'acct-avatar acct-avatar--sm acct-avatar--initial';
+                initial.setAttribute('aria-hidden', 'true');
+                if (letter) {
+                    initial.textContent = letter;
+                } else {
+                    var uSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                    uSvg.setAttribute('class', 'ic acct-avatar__icon');
+                    uSvg.setAttribute('aria-hidden', 'true');
+                    var uUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+                    uUse.setAttribute('href', '#i-user');
+                    uSvg.appendChild(uUse);
+                    initial.appendChild(uSvg);
+                }
+                var avatarEl = initial;
+                if (typeof profile.photo === 'string' && profile.photo) {
+                    try {
+                        var parsed = new URL(profile.photo);
+                        if (parsed.protocol === 'https:') {
+                            var img = document.createElement('img');
+                            img.className = 'acct-avatar acct-avatar--sm';
+                            img.alt = '';
+                            img.referrerPolicy = 'no-referrer';
+                            img.decoding = 'async';
+                            img.src = parsed.href;
+                            img.addEventListener('error', function () { img.replaceWith(initial); }, { once: true });
+                            avatarEl = img;
+                        }
+                    } catch (_) {}
+                }
+                var chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                chev.setAttribute('class', 'ic acct-trigger__chevron');
+                chev.setAttribute('aria-hidden', 'true');
+                var cUse = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+                cUse.setAttribute('href', '#i-down');
+                chev.appendChild(cUse);
+                btn.classList.remove('btn-primary');
+                btn.classList.add('acct-trigger--signed-in');
+                btn.dataset.optimisticAuth = 'true';
+                btn.setAttribute('aria-busy', 'true');
+                btn.setAttribute('aria-label', label || 'Account');
+                btn.replaceChildren(avatarEl, chev);
+            } catch (_) {}
+        })();
+    </script>
     <div id="network-status" class="network-banner hidden" role="status">
         <svg class="ic ic--sm" aria-hidden="true"><use href="#i-wifi-off"/></svg>
         <span data-i18n="offline-banner">Bạn đang ngoại tuyến. Các thay đổi mới chưa thể lưu.</span>

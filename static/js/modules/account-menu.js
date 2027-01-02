@@ -77,6 +77,8 @@ export function createAccountMenu({ sessions, onError, onStatus, onSync, syncLab
 
     function renderTrigger() {
         const profile = sessions.user ? activeProfile() : null;
+        delete trigger.dataset.optimisticAuth;
+        trigger.removeAttribute('aria-busy');
         trigger.replaceChildren();
         if (!profile) {
             trigger.append(icon('google', 'ic--sm'), i18nText('span', 'hidden sm:inline', 'sign-in'));

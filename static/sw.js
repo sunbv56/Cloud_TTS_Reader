@@ -1,4 +1,4 @@
-const CACHE_NAME = 'cloud-tts-v44-account-onboarding-sync';
+const CACHE_NAME = 'cloud-tts-v45-fast-returning-boot';
 const ASSETS = [
     '/',
     '/static/index.html',
@@ -48,14 +48,14 @@ self.addEventListener('activate', (event) => {
     );
 });
 
-// App-shell files always bypass the browser HTTP cache when online so mobile/PWA
-// users receive updates without manual hard reload; offline falls back to cache.
+// App-shell files use stale-while-revalidate so returning users render
+// immediately from cache while updates refresh in the background. Only
+// same-origin basic 200 responses are stored; API, WS and user data bypass SW.
 self.addEventListener('fetch', (event) => {
     const request = event.request;
     if (request.method !== 'GET') return;
 
     const url = new URL(request.url);
-    // Scope is '/', so only the shell is handled; /api and other routes go straight to the network.
     const isAppShell = url.origin === self.location.origin
         && (url.pathname === '/' || url.pathname.startsWith('/static/'));
     if (!isAppShell) return;
@@ -64,22 +64,35 @@ self.addEventListener('fetch', (event) => {
         ? new Request(url.href, { cache: 'no-store', credentials: 'same-origin' })
         : new Request(request, { cache: 'no-store' });
 
+    const networkUpdate = fetch(networkRequest).then((response) => {
+        if (response.ok && response.status === 200 && response.type === 'basic') {
+            const copy = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
+        }
+        return response;
+    });
+    // Mark as observed so a rejection while caches.match() awaits never triggers unhandledrejection.
+    networkUpdate.catch(() => {});
+
     event.respondWith(
-        fetch(networkRequest)
-            .then((response) => {
-                if (response.status === 200) {
-                    const copy = response.clone();
-                    caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
-                }
-                return response;
-            })
-            .catch(async () => {
-                const cached = await caches.match(request);
-                if (cached) return cached;
+        (async () => {
+            const cached = (await caches.match(request))
+                || (request.mode === 'navigate'
+                    ? (await caches.match('/')) || (await caches.match('/static/index.html'))
+                    : null);
+            if (cached) {
+                event.waitUntil(networkUpdate.catch(() => {}));
+                return cached;
+            }
+            try {
+                return await networkUpdate;
+            } catch (_) {
                 if (request.mode === 'navigate') {
-                    return (await caches.match('/')) || caches.match('/static/index.html');
+                    const fallback = (await caches.match('/')) || (await caches.match('/static/index.html'));
+                    if (fallback) return fallback;
                 }
                 throw new Error(`Offline asset unavailable: ${url.pathname}`);
-            })
+            }
+        })()
     );
 });
