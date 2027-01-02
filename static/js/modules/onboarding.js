@@ -4,7 +4,6 @@
 import { translations } from './i18n.js';
 import { openLayer, closeLayer } from './layer-history.js';
 
-export const GUIDE_SEEN_PREFIX = 'nova.onboarding.v1.seen.';
 const TOTAL_STEPS = 4;
 const TOUR_STOPS = [
     { id: 'add', selectors: ['#discovery-add-btn', '#upload-book-btn', '#shelf-empty-add'], titleKey: 'ob-tour-add-title', descKey: 'ob-tour-add-desc' },
@@ -20,24 +19,6 @@ const POPUP_DISMISSED = new Set([
     'auth/user-cancelled'
 ]);
 const SHELL_IDS = ['app-header', 'app-main', 'media-player-shell'];
-
-function hasSeenGuide(uid) {
-    if (!uid) return false;
-    try {
-        return localStorage.getItem(`${GUIDE_SEEN_PREFIX}${uid}`) === '1';
-    } catch (_) {
-        return false;
-    }
-}
-
-function markGuideSeen(uid) {
-    if (!uid) return;
-    try {
-        localStorage.setItem(`${GUIDE_SEEN_PREFIX}${uid}`, '1');
-    } catch (_) {
-        // Ignore storage quota or privacy-mode errors.
-    }
-}
 
 function getFocusable(container) {
     if (!container) return [];
@@ -112,7 +93,7 @@ function resolveTourStops() {
     return resolved;
 }
 
-export function createOnboardingController({ sessions, onError, getLang, setLang } = {}) {
+export function createOnboardingController({ sessions, onError, getLang, setLang, onCompleteOnboarding } = {}) {
     const authModal = document.getElementById('onboarding-auth-modal');
     const guideModal = document.getElementById('onboarding-guide-modal');
     const googleBtn = document.getElementById('onboarding-google-btn');
@@ -150,6 +131,8 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
 
     let currentUser = null;
     let greetingUser = null;
+    const completedUids = new Set();
+    const promptedUids = new Set();
     let authGateOpen = false;
     let guideOpen = false;
     let guideMode = 'manual';
@@ -527,6 +510,10 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
             return;
         }
 
+        if (currentUser?.uid) {
+            notifyOnboardingCompleted(currentUser.uid);
+        }
+
         syncShellInert();
         if (restoreFocus && restoreTarget?.isConnected) {
             restoreTarget.focus({ preventScroll: true });
@@ -583,6 +570,12 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
         });
     }
 
+    function notifyOnboardingCompleted(uid) {
+        if (!uid || completedUids.has(uid)) return;
+        completedUids.add(uid);
+        onCompleteOnboarding?.(uid);
+    }
+
     function closeGuide({ markSeen = true, restoreFocus = true } = {}) {
         if (!guideOpen) return;
         const closedMode = guideMode;
@@ -594,7 +587,7 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
         closeLayer('onboarding-guide');
 
         if (markSeen && closedMode === 'welcome' && currentUser?.uid) {
-            markGuideSeen(currentUser.uid);
+            notifyOnboardingCompleted(currentUser.uid);
         }
 
         syncShellInert();
@@ -658,20 +651,37 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     }
 
     function onAuthSettled(user) {
+        const previousUid = currentUser?.uid || null;
         currentUser = user || null;
         if (!currentUser) {
+            if (tourOpen && !tourRestoresAuthGate) {
+                closeTour({ restoreFocus: false });
+            }
             if (guideOpen && guideMode !== 'preview') {
                 closeGuide({ markSeen: false });
             }
             openAuthGate();
             return;
         }
+        if (previousUid && previousUid !== currentUser.uid) {
+            if (tourOpen) closeTour({ restoreFocus: false });
+            if (guideOpen) closeGuide({ markSeen: false, restoreFocus: false });
+        }
         if (guideOpen && guideMode === 'preview') {
             closeGuide({ markSeen: false });
         }
         closeAuthGate();
-        if (!hasSeenGuide(currentUser.uid)) {
-            openGuide({ mode: 'welcome', user: currentUser });
+    }
+
+    function onAccountOnboardingStatus({ uid, onboardingCompleted, user } = {}) {
+        if (!uid || currentUser?.uid !== uid) return;
+        if (onboardingCompleted === true) {
+            completedUids.add(uid);
+            return;
+        }
+        if (onboardingCompleted === false && !completedUids.has(uid) && !promptedUids.has(uid)) {
+            promptedUids.add(uid);
+            openGuide({ mode: 'welcome', user: user || currentUser });
         }
     }
 
@@ -794,6 +804,7 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
     if (typeof window !== 'undefined') {
         window.__novaOnboarding = {
             openGuide: (opts) => openGuide(opts),
+            onAccountOnboardingStatus: (opts) => onAccountOnboardingStatus(opts),
             startTour: (opts) => startTour(opts),
             closeTour: (opts) => closeTour(opts),
             getState
@@ -802,6 +813,7 @@ export function createOnboardingController({ sessions, onError, getLang, setLang
 
     return {
         onAuthSettled,
+        onAccountOnboardingStatus,
         openGuide,
         closeGuide,
         startTour,
