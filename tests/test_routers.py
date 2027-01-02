@@ -54,6 +54,32 @@ def test_index_page_serves_html():
     assert "<title>NOVA</title>" in response.text
     assert "/static/css/console.css" in response.text
     assert "/static/js/main.js" in response.text
+    assert "__FIREBASE_CONFIG_JSON__" not in response.text
+    assert "window.__FIREBASE_CONFIG__=" in response.text
+    assert 'dataset.optimisticAuth' in response.text
+
+
+def test_index_inlines_escaped_firebase_config(monkeypatch):
+    import json
+    import re
+
+    monkeypatch.setenv("FIREBASE_API_KEY", 'abc</script><script>alert(1)&x="y"_end')
+    monkeypatch.setenv("FIREBASE_PROJECT_ID", "proj-safe")
+
+    response = client.get("/")
+    assert response.status_code == 200
+    assert "</script><script>alert(1)" not in response.text
+    match = re.search(r"window\.__FIREBASE_CONFIG__=(\{.*?\});</script>", response.text)
+    assert match is not None
+    raw_json = match.group(1)
+    assert "<" not in raw_json and ">" not in raw_json and "&" not in raw_json
+    parsed = json.loads(raw_json)
+    assert parsed["apiKey"] == 'abc</script><script>alert(1)&x="y"_end'
+    assert parsed["projectId"] == "proj-safe"
+
+    api_res = client.get("/api/firebase-config")
+    assert api_res.status_code == 200
+    assert api_res.json()["apiKey"] == 'abc</script><script>alert(1)&x="y"_end'
 
 
 def test_static_modular_assets_served():

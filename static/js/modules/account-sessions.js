@@ -42,11 +42,12 @@ function randomAppName() {
 }
 
 export class AccountSessions {
-    constructor(config, { onSession, beforeLeave, onAccountsChange }) {
+    constructor(config, { onSession, beforeLeave, onAccountsChange, onForgetAccount }) {
         this._config = config;
         this._onSession = onSession;
         this._beforeLeave = beforeLeave;
         this._onAccountsChange = onAccountsChange;
+        this._onForgetAccount = onForgetAccount;
         this._store = readStore();
         this._waiters = [];
         this._busy = false;
@@ -281,6 +282,7 @@ export class AccountSessions {
         this._store.list = this._store.list.filter(a => a.uid !== uid);
         if (this._store.active === uid) this._store.active = null;
         this._save();
+        this._onForgetAccount?.(uid);
     }
 
     _save() {

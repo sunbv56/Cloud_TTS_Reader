@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import time
@@ -41,14 +42,44 @@ def _request_origin(request: Request) -> str:
     return f"{proto}://{host}" if _HOST_RE.match(host) else ""
 
 
+def _build_firebase_config() -> dict[str, str]:
+    def get_env_safe(key: str) -> str:
+        val = os.getenv(key, "")
+        return val.strip().strip("'").strip('"') if val else ""
+
+    return {
+        "apiKey": get_env_safe("FIREBASE_API_KEY"),
+        "authDomain": get_env_safe("FIREBASE_AUTH_DOMAIN"),
+        "projectId": get_env_safe("FIREBASE_PROJECT_ID"),
+        "storageBucket": get_env_safe("FIREBASE_STORAGE_BUCKET"),
+        "messagingSenderId": get_env_safe("FIREBASE_MESSAGING_SENDER_ID"),
+        "appId": get_env_safe("FIREBASE_APP_ID"),
+        "measurementId": get_env_safe("FIREBASE_MEASUREMENT_ID"),
+    }
+
+
+def _safe_inline_json(data: dict) -> str:
+    return (
+        json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
 @router.get("/")
 async def get_index(request: Request):
     global _index_html
     if _index_html is None:
         with open(os.path.join(STATIC_DIR, "index.html"), encoding="utf-8") as f:
             _index_html = f.read()
+    html = _index_html.replace("__ORIGIN__", _request_origin(request)).replace(
+        "__FIREBASE_CONFIG_JSON__", _safe_inline_json(_build_firebase_config())
+    )
     return HTMLResponse(
-        _index_html.replace("__ORIGIN__", _request_origin(request)),
+        html,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
@@ -110,21 +141,7 @@ async def get_storage_status():
 
 @router.get("/api/firebase-config")
 async def get_firebase_config():
-    def get_env_safe(key):
-        val = os.getenv(key, "")
-        if val:
-            return val.strip().strip("'").strip('"')
-        return ""
-
-    return {
-        "apiKey": get_env_safe("FIREBASE_API_KEY"),
-        "authDomain": get_env_safe("FIREBASE_AUTH_DOMAIN"),
-        "projectId": get_env_safe("FIREBASE_PROJECT_ID"),
-        "storageBucket": get_env_safe("FIREBASE_STORAGE_BUCKET"),
-        "messagingSenderId": get_env_safe("FIREBASE_MESSAGING_SENDER_ID"),
-        "appId": get_env_safe("FIREBASE_APP_ID"),
-        "measurementId": get_env_safe("FIREBASE_MEASUREMENT_ID")
-    }
+    return _build_firebase_config()
 
 
 @router.get("/api/system/memory-stats")
